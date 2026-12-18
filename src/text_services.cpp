@@ -277,17 +277,17 @@ static void StartTranslation(HWND hwnd, TranslateState* state) {
         if (store.FindTranslationHistory(state->sourceText, L"zh-Hans", cached)) {
             state->translatedText = cached;
             SetWindowTextW(state->translatedEdit, cached.c_str());
-            SetWindowTextW(state->status, L"尚未配置联网翻译，已使用本地 SQLite 历史缓存。可通过“翻译设置”配置 Microsoft Translator。");
+            SetWindowTextW(state->status, L"尚未配置联网翻译，已使用本地 SQLite 历史缓存。可通过“翻译设置”配置百度翻译。");
             return;
         }
-        SetWindowTextW(state->status, L"首次使用请先配置 Microsoft Translator 订阅密钥。保存后将自动开始翻译。");
+        SetWindowTextW(state->status, L"首次使用请先配置百度翻译 APP ID 和密钥。保存后将自动开始翻译。");
         OpenTranslatorSettings(hwnd);
         return;
     }
 
     state->busy = true;
     EnableWindow(state->translateButton, FALSE);
-    SetWindowTextW(state->status, L"正在连接 Microsoft Translator 并翻译，请稍候……");
+    SetWindowTextW(state->status, L"正在连接百度翻译，请稍候……");
     SetWindowTextW(state->translatedEdit, L"");
 
     const std::wstring source = state->sourceText;
@@ -295,13 +295,16 @@ static void StartTranslation(HWND hwnd, TranslateState* state) {
         auto* payload = new (std::nothrow) TranslatePayload();
         if (!payload) return;
         try {
-            payload->success = TranslateMicrosoftText(config, source, L"zh-Hans",
+            payload->success = TranslateBaiduText(config, source, L"zh-Hans",
                                                         payload->translated, payload->error);
         } catch (...) {
             payload->success = false;
             payload->error = L"翻译过程发生未处理错误，请重试。";
         }
-        if (!config.key.empty()) SecureZeroMemory(config.key.data(), config.key.size() * sizeof(wchar_t));
+        if (!config.appId.empty())
+            SecureZeroMemory(config.appId.data(), config.appId.size() * sizeof(wchar_t));
+        if (!config.key.empty())
+            SecureZeroMemory(config.key.data(), config.key.size() * sizeof(wchar_t));
         if (!PostMessageW(hwnd, WM_TRANSLATION_FINISHED, 0, reinterpret_cast<LPARAM>(payload)))
             delete payload;
     }).detach();
