@@ -47,6 +47,7 @@ static bool g_loadingText = false;
 static bool g_searchVisible = false;
 static bool g_topmost = true, g_dockRight = true;
 static int g_previewSeconds = 3;
+static int g_mainHeightPercent = 50; // 主面板高度：可用工作区高度的百分比
 static DWORD g_lastClipboardSeq = 0;
 static uint64_t g_lastImageHash = 0;
 static std::unique_ptr<Bitmap> g_previewBmp;
@@ -1513,8 +1514,8 @@ static void MoveImagePreview(int delta){
 // ===========================================================================
 struct CfgState {
     HWND hwnd = nullptr;
-    int side = 1, sec = 3, topmost = 1, startup = 0, copyMenu = 0, viewMenu = 0, adminCmdMenu = 0, folderTreeMenu = 0, theme = 0;
-    RECT segTheme[2]{}, segSide[2]{}, stepPrev[2]{};
+    int side = 1, sec = 3, heightPercent = 50, topmost = 1, startup = 0, copyMenu = 0, viewMenu = 0, adminCmdMenu = 0, folderTreeMenu = 0, theme = 0;
+    RECT segTheme[2]{}, segSide[2]{}, stepPrev[2]{}, heightOptions[3]{};
     RECT rowTop{}, rowStart{}, rowCopy{}, rowView{}, rowAdminCmd{}, rowFolderTree{};
     RECT tTop{}, tStart{}, tCopy{}, tView{}, tAdminCmd{}, tFolderTree{};
     RECT hk[2]{}, bUn{}, bAll{}, bSave{}, bCancel{}, bShortcut{};
@@ -1593,6 +1594,17 @@ static void PaintCfg(HWND h, HDC dc) {
     swprintf(val, 32, L"%d 秒", s->sec);
     Txt(dc, val, g_f11b, g_pal.text, v, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    RECT heightLabel{ S(18), S(172), S(150), S(202) };
+    Txt(dc, L"主界面高度", g_f11, g_pal.text, heightLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const int heightValues[]={50,60,70};
+    for(int i=0;i<3;i++){
+        RECT r=s->heightOptions[i];
+        const bool active=s->heightPercent==heightValues[i];
+        FillRR(dc,r,active?g_pal.accent:g_pal.soft,active?g_pal.accent:g_pal.line,S(7));
+        wchar_t label[16];swprintf(label,16,L"%d%%",heightValues[i]);
+        Txt(dc,label,g_f11,active?RGB(255,255,255):g_pal.text,r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    }
+
     Txt(dc, L"窗口始终置顶", g_f11, g_pal.text, s->rowTop, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     PaintToggle(dc, s->tTop, s->topmost != 0);
     Txt(dc, L"开机自动启动", g_f11, g_pal.text, s->rowStart, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1606,13 +1618,13 @@ static void PaintCfg(HWND h, HDC dc) {
     Txt(dc, L"右键菜单：导出文件夹结构", g_f11, g_pal.text, s->rowFolderTree, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     PaintToggle(dc, s->tFolderTree, s->folderTreeMenu != 0);
 
-    RECT hkLabel{ S(18), S(386), S(180), S(414) };
+    RECT hkLabel{ S(18), S(424), S(180), S(452) };
     Txt(dc, L"区域截图快捷键", g_f11, g_pal.text, hkLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    RECT hkLabel2{ S(18), S(420), S(180), S(448) };
+    RECT hkLabel2{ S(18), S(458), S(180), S(486) };
     Txt(dc, L"打开面板快捷键", g_f11, g_pal.text, hkLabel2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     PaintButton(dc, s->bShortcut, GL_NONE, L"标记工具及记录保存快捷键设置", g_pal.soft, g_pal.line, g_pal.accent, false, s->hover == 16);
-    RECT credit{ S(18), S(495), rc.right - S(18), S(514) };
+    RECT credit{ S(18), S(526), rc.right - S(18), S(545) };
     Txt(dc, L"山东.泰安立诺装饰15662061321", g_f10, g_pal.sub, credit, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     for (int i = 0; i < 2; i++) {
@@ -1644,21 +1656,23 @@ static void CfgLayout(HWND h) {
     s->segSide[1] = { s->segSide[0].right, S(96), right, S(126) };
     s->stepPrev[0] = { S(230), S(134), S(258), S(164) };
     s->stepPrev[1] = { S(316), S(134), S(344), S(164) };
-    s->rowTop = { S(18), S(172), right, S(204) };
-    s->rowStart = { S(18), S(208), right, S(240) };
-    s->rowCopy = { S(18), S(244), right, S(276) };
-    s->rowView = { S(18), S(280), right, S(312) };
-    s->rowAdminCmd = { S(18), S(316), right, S(348) };
-    s->rowFolderTree = { S(18), S(352), right, S(384) };
+    const int heightLeft=S(190),heightRight=right,heightGap=S(4),heightW=(heightRight-heightLeft-2*heightGap)/3;
+    for(int i=0;i<3;i++)s->heightOptions[i]={heightLeft+i*(heightW+heightGap),S(172),heightLeft+i*(heightW+heightGap)+heightW,S(202)};
+    s->rowTop = { S(18), S(210), right, S(242) };
+    s->rowStart = { S(18), S(246), right, S(278) };
+    s->rowCopy = { S(18), S(282), right, S(314) };
+    s->rowView = { S(18), S(318), right, S(350) };
+    s->rowAdminCmd = { S(18), S(354), right, S(386) };
+    s->rowFolderTree = { S(18), S(390), right, S(422) };
     s->tTop = { right - S(40), s->rowTop.top + S(4), right, s->rowTop.top + S(24) };
     s->tStart = { right - S(40), s->rowStart.top + S(4), right, s->rowStart.top + S(24) };
     s->tCopy = { right - S(40), s->rowCopy.top + S(4), right, s->rowCopy.top + S(24) };
     s->tView = { right - S(40), s->rowView.top + S(4), right, s->rowView.top + S(24) };
     s->tAdminCmd = { right - S(40), s->rowAdminCmd.top + S(4), right, s->rowAdminCmd.top + S(24) };
     s->tFolderTree = { right - S(40), s->rowFolderTree.top + S(4), right, s->rowFolderTree.top + S(24) };
-    s->hk[0] = { S(196), S(388), right, S(414) };
-    s->hk[1] = { S(196), S(422), right, S(448) };
-    s->bShortcut = { S(18), S(452), right, S(478) };
+    s->hk[0] = { S(196), S(424), right, S(452) };
+    s->hk[1] = { S(196), S(458), right, S(486) };
+    s->bShortcut = { S(18), S(490), right, S(516) };
     int by = rc.bottom - S(44);
     s->bUn = { S(18), by, S(18) + S(84), rc.bottom - S(12) };
     s->bAll = { S(110), by, S(110) + S(84), rc.bottom - S(12) };
@@ -1674,6 +1688,7 @@ static int CfgHit(CfgState* s, POINT p) {
     if (PtIn(s->segSide[1], p)) return 4;
     if (PtIn(s->stepPrev[0], p)) return 5;
     if (PtIn(s->stepPrev[1], p)) return 6;
+    for(int i=0;i<3;i++)if(PtIn(s->heightOptions[i],p))return 18+i;
     if (PtIn(s->tTop, p)) return 7;
     if (PtIn(s->tStart, p)) return 8;
     if (PtIn(s->tCopy, p)) return 12;
@@ -1715,6 +1730,7 @@ static LRESULT CALLBACK CfgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         s->hwnd = h;
         s->side = g_dockRight ? 1 : 0;
         s->sec = g_previewSeconds;
+        s->heightPercent = g_mainHeightPercent;
         s->topmost = g_topmost ? 1 : 0;
         s->theme = g_theme;
         HKEY key{};
@@ -1771,6 +1787,9 @@ static LRESULT CALLBACK CfgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case 4: s->side = 0; break;
         case 5: s->sec = std::max(0, s->sec - 1); break;
         case 6: s->sec = std::min(30, s->sec + 1); break;
+        case 18: s->heightPercent = 50; break;
+        case 19: s->heightPercent = 60; break;
+        case 20: s->heightPercent = 70; break;
         case 7: s->topmost = !s->topmost; break;
         case 8: s->startup = !s->startup; break;
         case 12: s->copyMenu = !s->copyMenu; break;
@@ -1865,6 +1884,7 @@ static void ApplyThemeNow(int theme) {
 static void SaveCfgSettings(CfgState* s) {
     g_dockRight = (s->side != 0);
     g_previewSeconds = std::clamp(s->sec, 0, 30);
+    g_mainHeightPercent = (s->heightPercent==60||s->heightPercent==70)?s->heightPercent:50;
     g_topmost = s->topmost != 0;
     SetStartup(s->startup != 0);
     bool copyOk = ApplyCopyPathMenu(s->copyMenu != 0);
@@ -1873,6 +1893,7 @@ static void SaveCfgSettings(CfgState* s) {
     bool folderTreeOk = ApplyFolderTreeMenu(s->folderTreeMenu != 0);
     WriteSetting(L"DockSide", g_dockRight ? L"right" : L"left");
     WriteSetting(L"PreviewAutoHideSeconds", std::to_wstring(g_previewSeconds));
+    WriteSetting(L"MainHeightPercent", std::to_wstring(g_mainHeightPercent));
     WriteSetting(L"AlwaysOnTop", g_topmost ? L"1" : L"0");
     WriteSetting(L"CaptureHotkey", s->hkVals[0].empty() ? L"F9" : s->hkVals[0]);
     WriteSetting(L"HistoryHotkey", s->hkVals[1].empty() ? L"Ctrl+Shift+V" : s->hkVals[1]);
@@ -1894,7 +1915,7 @@ static void OpenSettingsWindow() {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
     auto* st = new CfgState();
-    int w = S(384), hh = S(560);
+    int w = S(384), hh = S(620);
     RECT wa{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     RECT mr{};
@@ -2735,7 +2756,7 @@ static void DockMain(bool focus) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int w = S(384);
     int workH = (int)(wa.bottom - wa.top);
-    int hh = std::max(S(320), workH / 2);   // 屏幕可用高度的一半
+    int hh = std::min(workH, std::max(S(320), workH * g_mainHeightPercent / 100));
     int x = g_dockRight ? (int)wa.right - w : (int)wa.left;
     int y = (int)wa.bottom - hh;
     SetWindowPos(g_main, g_topmost ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, w, hh, SWP_SHOWWINDOW);
@@ -2754,7 +2775,7 @@ static void DockForLongCapture() {
         RECT wa{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         int w = S(384), workH = (int)(wa.bottom - wa.top);
-        int hh = std::max(S(320), workH / 2);
+        int hh = std::min(workH, std::max(S(320), workH * g_mainHeightPercent / 100));
         int y = (int)wa.bottom - hh;
         RECT left{ wa.left, y, wa.left + w, y + hh }, right{ wa.right - w, y, wa.right, y + hh }, hit{};
         long long leftArea = 0, rightArea = 0;
@@ -3018,6 +3039,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         g_topmost = ReadSetting(L"AlwaysOnTop", L"1") == L"1";
         g_dockRight = ReadSetting(L"DockSide", L"right") != L"left";
         g_previewSeconds = std::clamp(_wtoi(ReadSetting(L"PreviewAutoHideSeconds", L"3").c_str()), 0, 30);
+        g_mainHeightPercent = _wtoi(ReadSetting(L"MainHeightPercent", L"50").c_str());
+        if(g_mainHeightPercent!=50&&g_mainHeightPercent!=60&&g_mainHeightPercent!=70)g_mainHeightPercent=50;
 
         g_search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
                                    0, 0, 100, 20, h, (HMENU)ID_SEARCH_EDIT, g_inst, nullptr);
