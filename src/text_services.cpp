@@ -7,6 +7,7 @@
 #include <vector>
 #include <algorithm>
 #include <cwchar>
+#include <cwctype>
 #include <memory>
 #include <new>
 #include <cstring>
@@ -238,6 +239,10 @@ struct TranslationOverlay {
     float y = 0.0f;
     float width = 0.0f;
     float height = 0.0f;
+    // Use the original OCR line height as the font-size reference. Never use
+    // the whole paragraph height, otherwise a multi-line paragraph creates
+    // an oversized font.
+    float fontReferenceHeight = 0.0f;
     std::wstring text;
 };
 
@@ -270,18 +275,129 @@ static std::vector<std::wstring> SplitTranslationLines(const std::wstring& sourc
     std::vector<std::wstring> lines;
     std::wstring current;
     for (size_t i = 0; i < source.size(); ++i) {
-        wchar_t ch = source[i];
+        const wchar_t ch = source[i];
         if (ch == L'\r' || ch == L'\n') {
             if (ch == L'\r' && i + 1 < source.size() && source[i + 1] == L'\n') ++i;
-            if (!current.empty()) lines.push_back(std::move(current));
+            while (!current.empty() && std::iswspace(current.back())) current.pop_back();
+            size_t first = 0;
+            while (first < current.size() && std::iswspace(current[first])) ++first;
+            if (first < current.size()) lines.push_back(current.substr(first));
             current.clear();
         } else {
             current.push_back(ch);
         }
     }
-    if (!current.empty()) lines.push_back(std::move(current));
+    while (!current.empty() && std::iswspace(current.back())) current.pop_back();
+    size_t first = 0;
+    while (first < current.size() && std::iswspace(current[first])) ++first;
+    if (first < current.size()) lines.push_back(current.substr(first));
     if (lines.empty() && !source.empty()) lines.push_back(source);
     return lines;
+}
+
+struct TranslationParagraph {
+    float left = (std::numeric_limits<float>::max)();
+    float top = (std::numeric_limits<float>::max)();
+    float right = (std::numeric_limits<float>::lowest)();
+    float bottom = (std::numeric_limits<float>::lowest)();
+    float lineHeightSum = 0.0f;
+    size_t lineCount = 0;
+    size_t sourceWeight = 0;
+    std::wstring source;
+};
+
+static bool IsTranslationBoundary(wchar_t ch) {
+    return ch == L'。' || ch == L'！' || ch == L'？' || ch == L'；' ||
+           ch == L'!' || ch == L'?' || ch == L';' || ch == L'\n' || ch == L'\r';
+}
+
+static size_t FindTranslationCut(const std::wstring& text, size_t ideal,
+                                 size_t minimum, size_t maximum) {
+    if (minimum >= maximum) return minimum;
+    ideal = (std::clamp)(ideal, minimum, maximum);
+    const size_t span = maximum - minimum;
+    const size_t window = (std::max)(static_cast<size_t>(8), span / 3);
+    const size_t begin = ideal > window ? (std::max)(minimum, ideal - window) : minimum;
+    const size_t end = (std::min)(maximum, ideal + window);
+
+    size_t best = ideal;
+    size_t bestDistance = (std::numeric_limits<size_t>::max)();
+    bool foundPunctuation = false;
+    for (size_t i = begin; i < end && i < text.size(); ++i) {
+        if (!IsTranslationBoundary(text[i])) continue;
+        const size_t candidate = i + 1;
+        if (candidate < minimum || candidate > maximum) continue;
+        const size_t distance = candidate > ideal ? candidate - ideal : ideal - candidate;
+        if (!foundPunctuation || distance < bestDistance) {
+            foundPunctuation = true;
+            bestDistance = distance;
+            best = candidate;
+        }
+    }
+    if (foundPunctuation) return best;
+
+    // When no sentence boundary is nearby, prefer a natural word boundary.
+    for (size_t i = begin; i < end && i < text.size(); ++i) {
+        if (!std::iswspace(text[i])) continue;
+        const size_t candidate = i + 1;
+        if (candidate < minimum || candidate > maximum) continue;
+        const size_t distance = candidate > ideal ? candidate - ideal : ideal - candidate;
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+static std::vector<std::wstring> SplitTranslationByWeights(
+    const std::wstring& translated, const std::vector<TranslationParagraph>& paragraphs) {
+    std::vector<std::wstring> pieces;
+    if (paragraphs.empty() || translated.empty()) return pieces;
+    if (paragraphs.size() == 1) {
+        pieces.push_back(translated);
+        return pieces;
+    }
+
+    std::wstring flat;
+    flat.reserve(translated.size());
+    for (wchar_t ch : translated) {
+        if (ch == L'\r' || ch == L'\n') {
+            if (!flat.empty() && flat.back() != L' ') flat.push_back(L' ');
+        } else {
+            flat.push_back(ch);
+        }
+    }
+    while (!flat.empty() && std::iswspace(flat.back())) flat.pop_back();
+    if (flat.empty()) return pieces;
+
+    size_t totalWeight = 0;
+    for (const auto& paragraph : paragraphs)
+        totalWeight += (std::max)(static_cast<size_t>(1), paragraph.sourceWeight);
+    if (totalWeight == 0) totalWeight = paragraphs.size();
+
+    pieces.reserve(paragraphs.size());
+    size_t cursor = 0;
+    size_t cumulativeWeight = 0;
+    for (size_t i = 0; i < paragraphs.size(); ++i) {
+        cumulativeWeight += (std::max)(static_cast<size_t>(1), paragraphs[i].sourceWeight);
+        if (i + 1 == paragraphs.size()) {
+            pieces.push_back(flat.substr(cursor));
+            break;
+        }
+        const size_t remainingGroups = paragraphs.size() - i - 1;
+        const size_t minimum = (std::min)(flat.size(), cursor + 1);
+        const size_t maximum = flat.size() > remainingGroups
+            ? flat.size() - remainingGroups : flat.size();
+        const size_t ideal = static_cast<size_t>(
+            (static_cast<long double>(flat.size()) * cumulativeWeight) / totalWeight);
+        const size_t cut = FindTranslationCut(flat, ideal, minimum,
+            (std::max)(minimum, maximum));
+        pieces.push_back(flat.substr(cursor, cut - cursor));
+        cursor = cut;
+        while (cursor < flat.size() && std::iswspace(flat[cursor])) ++cursor;
+    }
+    return pieces;
 }
 
 static void BuildTranslationOverlays(TranslateState* state) {
@@ -289,41 +405,77 @@ static void BuildTranslationOverlays(TranslateState* state) {
     state->overlays.clear();
     if (state->translatedText.empty() || state->recognition.lines.empty()) return;
 
-    const auto translatedLines = SplitTranslationLines(state->translatedText);
     const auto& sourceLines = state->recognition.lines;
-    if (translatedLines.size() == sourceLines.size()) {
-        state->overlays.reserve(sourceLines.size());
-        for (size_t i = 0; i < sourceLines.size(); ++i) {
-            TranslationOverlay overlay;
-            overlay.x = sourceLines[i].x;
-            overlay.y = sourceLines[i].y;
-            overlay.width = sourceLines[i].width;
-            overlay.height = sourceLines[i].height;
-            overlay.text = translatedLines[i];
-            state->overlays.push_back(std::move(overlay));
+    std::vector<const WindowsOcrLine*> ordered;
+    ordered.reserve(sourceLines.size());
+    std::vector<float> lineHeights;
+    lineHeights.reserve(sourceLines.size());
+    for (const auto& line : sourceLines) {
+        if (line.width <= 0.0f || line.height <= 0.0f || line.text.empty()) continue;
+        ordered.push_back(&line);
+        lineHeights.push_back(line.height);
+    }
+    if (ordered.empty()) return;
+
+    std::sort(ordered.begin(), ordered.end(), [](const WindowsOcrLine* a, const WindowsOcrLine* b) {
+        if (a->y != b->y) return a->y < b->y;
+        return a->x < b->x;
+    });
+    std::sort(lineHeights.begin(), lineHeights.end());
+    const float medianLineHeight = lineHeights[lineHeights.size() / 2];
+    const float paragraphGap = (std::max)(2.0f, medianLineHeight * 0.80f);
+
+    // Build blocks from nearby OCR rows. A noticeably larger vertical gap
+    // starts a new paragraph/list item, preserving the source image layout.
+    std::vector<TranslationParagraph> paragraphs;
+    const WindowsOcrLine* previousLine = nullptr;
+    for (const WindowsOcrLine* line : ordered) {
+        bool startParagraph = paragraphs.empty();
+        if (previousLine && !paragraphs.empty()) {
+            const float verticalGap = line->y - (previousLine->y + previousLine->height);
+            const bool reversedFlow = verticalGap < -medianLineHeight * 0.75f;
+            const bool paragraphBreak = verticalGap > paragraphGap;
+            const bool blockTooTall = paragraphs.back().lineCount >= 8;
+            startParagraph = reversedFlow || paragraphBreak || blockTooTall;
         }
-        return;
+        if (startParagraph) paragraphs.emplace_back();
+
+        auto& paragraph = paragraphs.back();
+        paragraph.left = (std::min)(paragraph.left, line->x);
+        paragraph.top = (std::min)(paragraph.top, line->y);
+        paragraph.right = (std::max)(paragraph.right, line->x + line->width);
+        paragraph.bottom = (std::max)(paragraph.bottom, line->y + line->height);
+        paragraph.lineHeightSum += line->height;
+        ++paragraph.lineCount;
+        paragraph.sourceWeight += line->text.size();
+        if (!paragraph.source.empty()) paragraph.source.push_back(L' ');
+        paragraph.source += line->text;
+        previousLine = line;
     }
 
-    // 翻译服务偶尔会合并或拆分换行；此时使用所有 OCR 行的并集作为一个覆盖块，
-    // 保证译文完整显示，同时仍然覆盖在原文所在区域附近。
-    float left = (std::numeric_limits<float>::max)();
-    float top = (std::numeric_limits<float>::max)();
-    float right = (std::numeric_limits<float>::lowest)();
-    float bottom = (std::numeric_limits<float>::lowest)();
-    for (const auto& line : sourceLines) {
-        left = (std::min)(left, line.x);
-        top = (std::min)(top, line.y);
-        right = (std::max)(right, line.x + line.width);
-        bottom = (std::max)(bottom, line.y + line.height);
+    const auto translatedLines = SplitTranslationLines(state->translatedText);
+    std::vector<std::wstring> paragraphTexts;
+    if (translatedLines.size() == paragraphs.size()) {
+        paragraphTexts = translatedLines;
+    } else {
+        paragraphTexts = SplitTranslationByWeights(state->translatedText, paragraphs);
     }
-    if (right > left && bottom > top) {
+
+    const size_t count = (std::min)(paragraphs.size(), paragraphTexts.size());
+    state->overlays.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& paragraph = paragraphs[i];
+        if (paragraphTexts[i].empty() || paragraph.right <= paragraph.left ||
+            paragraph.bottom <= paragraph.top) continue;
         TranslationOverlay overlay;
-        overlay.x = left;
-        overlay.y = top;
-        overlay.width = right - left;
-        overlay.height = bottom - top;
-        overlay.text = state->translatedText;
+        overlay.x = paragraph.left;
+        overlay.y = paragraph.top;
+        overlay.width = paragraph.right - paragraph.left;
+        overlay.height = paragraph.bottom - paragraph.top;
+        overlay.fontReferenceHeight = paragraph.lineCount
+            ? paragraph.lineHeightSum / static_cast<float>(paragraph.lineCount)
+            : medianLineHeight;
+        overlay.text = paragraphTexts[i];
         state->overlays.push_back(std::move(overlay));
     }
 }
@@ -348,77 +500,83 @@ static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState*
                                     const RECT& imageRect, double scale) {
     if (!state || state->showingOriginal || state->overlays.empty() || scale <= 0.0) return;
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
-    // GDI+ 的 REAL 定义在 Gdiplus 命名空间中；这里统一使用 float，
-    // 避免未限定 REAL 在不同 SDK 头文件组合下无法解析。
     const float imageLeft = static_cast<float>(imageRect.left);
     const float imageTop = static_cast<float>(imageRect.top);
     const float imageRight = static_cast<float>(imageRect.right);
     const float imageBottom = static_cast<float>(imageRect.bottom);
-    for (const auto& item : state->overlays) {
+
+    for (size_t index = 0; index < state->overlays.size(); ++index) {
+        const auto& item = state->overlays[index];
         if (item.text.empty() || item.width <= 0.0f || item.height <= 0.0f) continue;
+
         const float originalX = imageLeft + static_cast<float>(item.x * scale);
         const float originalY = imageTop + static_cast<float>(item.y * scale);
-        const float originalW = (std::max)(12.0f, static_cast<float>(item.width * scale));
-        const float originalH = (std::max)(10.0f, static_cast<float>(item.height * scale));
+        const float originalW = (std::max)(10.0f, static_cast<float>(item.width * scale));
+        const float originalH = (std::max)(8.0f, static_cast<float>(item.height * scale));
         if (originalX >= imageRight || originalY >= imageBottom) continue;
 
-        const bool multiLine = item.text.find_first_of(L"\r\n") != std::wstring::npos;
-        const float centerX = originalX + originalW * 0.5f;
-        const float centerY = originalY + originalH * 0.5f;
-        // 以原文字框中心为锚点适度扩展；靠近图片边缘时允许覆盖块向图片内部偏移。
-        const float availableW = (std::max)(originalW, imageRight - imageLeft - 4.0f);
-        const float availableH = (std::max)(originalH, imageBottom - imageTop - 4.0f);
-        // 译文通常比原文长，允许覆盖块适度变宽、变高；仍尽量贴近原文字位置。
-        const float maxW = (std::min)(availableW, (std::max)(originalW + 18.0f, originalW * 2.35f));
-        const float maxH = (std::min)(availableH, (std::max)(originalH + 12.0f, originalH * 3.0f));
-        // 图片内译文默认比原 OCR 字号略小，避免中文覆盖后显得拥挤。
-        float fontSize = (std::clamp)(originalH * (multiLine ? 0.40f : 0.54f), 5.0f, 21.0f);
-        float measuredW = originalW;
-        float measuredH = originalH;
+        const float referenceLineHeight = (std::max)(6.0f,
+            item.fontReferenceHeight > 0.0f
+                ? static_cast<float>(item.fontReferenceHeight * scale)
+                : originalH);
+        // Keep each overlay close to the original paragraph width. If the
+        // translation needs extra lines, reduce the font before growing its box.
+        const float maxW = (std::min)(imageRight - originalX - 2.0f,
+            (std::max)(originalW + 8.0f, originalW * 1.04f));
+        float maxH = (std::min)(imageBottom - originalY - 2.0f,
+            originalH + referenceLineHeight * 1.15f);
+        if (index + 1 < state->overlays.size()) {
+            const float nextY = imageTop + static_cast<float>(state->overlays[index + 1].y * scale);
+            const float safeHeight = nextY - originalY - 3.0f;
+            if (safeHeight > originalH) maxH = (std::min)(maxH, safeHeight);
+        }
+        if (maxW < 8.0f || maxH < 6.0f) continue;
+
+        // OCR word boxes are slightly taller than the visible glyphs. Use
+        // roughly 62% of a source line's height and a conservative 14 px cap.
+        float fontSize = (std::clamp)(referenceLineHeight * 0.62f, 6.0f, 14.0f);
+        float measuredW = 0.0f;
+        float measuredH = 0.0f;
         std::unique_ptr<Gdiplus::Font> fittedFont;
-        for (int attempt = 0; attempt < 42; ++attempt) {
+        for (int attempt = 0; attempt < 36; ++attempt) {
             fittedFont = std::make_unique<Gdiplus::Font>(L"Microsoft YaHei UI", fontSize,
                 Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::RectF measured{};
-            // 使用 Windows SDK 提供的 RectF + RectF* 五参数重载测量文本，
-            // 不传 StringFormat*，避免与 PointF 重载发生参数类型不匹配。
             Gdiplus::RectF measureLayout(0.0f, 0.0f,
-                (std::max)(8.0f, maxW - 8.0f), 10000.0f);
+                (std::max)(6.0f, maxW - 8.0f), 10000.0f);
             graphics.MeasureString(item.text.c_str(), static_cast<INT>(item.text.size()),
                 fittedFont.get(), measureLayout, &measured);
             measuredW = measured.Width;
             measuredH = measured.Height;
-            if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 5.0f) break;
-            fontSize = (std::max)(5.0f, fontSize - 0.5f);
+            if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 6.0f)
+                break;
+            fontSize = (std::max)(6.0f, fontSize - 0.5f);
         }
         if (!fittedFont) continue;
 
-        float areaW = (std::clamp)((std::max)(originalW + 4.0f, measuredW + 8.0f),
-                                   (std::min)(originalW + 4.0f, maxW), maxW);
-        float areaH = (std::clamp)((std::max)(originalH + 4.0f, measuredH + 4.0f),
-                                   (std::min)(originalH + 4.0f, maxH), maxH);
-        float boxX = centerX - areaW * 0.5f;
-        float boxY = centerY - areaH * 0.5f;
+        const float areaW = (std::clamp)((std::max)(originalW + 4.0f, measuredW + 8.0f),
+            (std::min)(originalW + 4.0f, maxW), maxW);
+        const float areaH = (std::clamp)((std::max)(originalH + 3.0f, measuredH + 4.0f),
+            (std::min)(originalH + 3.0f, maxH), maxH);
+        float boxX = originalX - 2.0f;
+        float boxY = originalY - 2.0f;
         boxX = (std::clamp)(boxX, imageLeft + 1.0f,
             (std::max)(imageLeft + 1.0f, imageRight - areaW - 1.0f));
         boxY = (std::clamp)(boxY, imageTop + 1.0f,
             (std::max)(imageTop + 1.0f, imageBottom - areaH - 1.0f));
 
         Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-        Gdiplus::Pen edge(Gdiplus::Color(255, 225, 228, 233), 0.8f);
         graphics.FillRectangle(&white, boxX, boxY, areaW, areaH);
-        graphics.DrawRectangle(&edge, boxX, boxY, areaW, areaH);
 
         Gdiplus::SolidBrush textBrush(Gdiplus::Color(255, 20, 23, 28));
         Gdiplus::StringFormat format;
-        format.SetAlignment(Gdiplus::StringAlignmentCenter);
-        format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-        Gdiplus::RectF textRect(boxX + 2.0f, boxY + 1.0f,
-                                (std::max)(1.0f, areaW - 4.0f),
-                                (std::max)(1.0f, areaH - 2.0f));
+        format.SetAlignment(Gdiplus::StringAlignmentNear);
+        format.SetLineAlignment(Gdiplus::StringAlignmentNear);
+        format.SetTrimming(Gdiplus::StringTrimmingWord);
+        Gdiplus::RectF textRect(boxX + 3.0f, boxY + 1.5f,
+            (std::max)(1.0f, areaW - 6.0f), (std::max)(1.0f, areaH - 3.0f));
         graphics.DrawString(item.text.c_str(), -1, fittedFont.get(), textRect, &format, &textBrush);
     }
 }
