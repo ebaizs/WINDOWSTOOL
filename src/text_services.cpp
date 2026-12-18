@@ -338,55 +338,60 @@ static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState*
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-    const REAL imageLeft = static_cast<REAL>(imageRect.left);
-    const REAL imageTop = static_cast<REAL>(imageRect.top);
-    const REAL imageRight = static_cast<REAL>(imageRect.right);
-    const REAL imageBottom = static_cast<REAL>(imageRect.bottom);
+    // GDI+ 的 REAL 定义在 Gdiplus 命名空间中；这里统一使用 float，
+    // 避免未限定 REAL 在不同 SDK 头文件组合下无法解析。
+    const float imageLeft = static_cast<float>(imageRect.left);
+    const float imageTop = static_cast<float>(imageRect.top);
+    const float imageRight = static_cast<float>(imageRect.right);
+    const float imageBottom = static_cast<float>(imageRect.bottom);
     for (const auto& item : state->overlays) {
         if (item.text.empty() || item.width <= 0.0f || item.height <= 0.0f) continue;
-        const REAL originalX = imageLeft + static_cast<REAL>(item.x * scale);
-        const REAL originalY = imageTop + static_cast<REAL>(item.y * scale);
-        const REAL originalW = std::max(12.0f, static_cast<REAL>(item.width * scale));
-        const REAL originalH = std::max(10.0f, static_cast<REAL>(item.height * scale));
+        const float originalX = imageLeft + static_cast<float>(item.x * scale);
+        const float originalY = imageTop + static_cast<float>(item.y * scale);
+        const float originalW = (std::max)(12.0f, static_cast<float>(item.width * scale));
+        const float originalH = (std::max)(10.0f, static_cast<float>(item.height * scale));
         if (originalX >= imageRight || originalY >= imageBottom) continue;
 
         const bool multiLine = item.text.find_first_of(L"\r\n") != std::wstring::npos;
-        const REAL centerX = originalX + originalW * 0.5f;
-        const REAL centerY = originalY + originalH * 0.5f;
+        const float centerX = originalX + originalW * 0.5f;
+        const float centerY = originalY + originalH * 0.5f;
         // 以原文字框中心为锚点适度扩展；靠近图片边缘时允许覆盖块向图片内部偏移。
-        const REAL availableW = std::max(originalW, imageRight - imageLeft - 4.0f);
-        const REAL availableH = std::max(originalH, imageBottom - imageTop - 4.0f);
+        const float availableW = (std::max)(originalW, imageRight - imageLeft - 4.0f);
+        const float availableH = (std::max)(originalH, imageBottom - imageTop - 4.0f);
         // 译文通常比原文长，允许覆盖块适度变宽、变高；仍尽量贴近原文字位置。
-        const REAL maxW = std::min(availableW, std::max(originalW + 18.0f, originalW * 2.35f));
-        const REAL maxH = std::min(availableH, std::max(originalH + 12.0f, originalH * 3.0f));
-        REAL fontSize = std::clamp(originalH * (multiLine ? 0.50f : 0.68f), 5.5f, 26.0f);
-        REAL measuredW = originalW;
-        REAL measuredH = originalH;
+        const float maxW = (std::min)(availableW, (std::max)(originalW + 18.0f, originalW * 2.35f));
+        const float maxH = (std::min)(availableH, (std::max)(originalH + 12.0f, originalH * 3.0f));
+        float fontSize = (std::clamp)(originalH * (multiLine ? 0.50f : 0.68f), 5.5f, 26.0f);
+        float measuredW = originalW;
+        float measuredH = originalH;
         std::unique_ptr<Gdiplus::Font> fittedFont;
         for (int attempt = 0; attempt < 42; ++attempt) {
             fittedFont = std::make_unique<Gdiplus::Font>(L"Microsoft YaHei UI", fontSize,
                 Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::RectF measured{};
-            Gdiplus::StringFormat measureFormat;
-            // 不强制单行：长译文可以自动换行，优先完整显示而不是过早缩小或省略。
-            graphics.MeasureString(item.text.c_str(), -1, fittedFont.get(),
-                Gdiplus::RectF(0.0f, 0.0f, std::max(8.0f, maxW - 8.0f), 10000.0f),
-                &measureFormat, &measured);
+            // 使用 Windows SDK 提供的 RectF + RectF* 五参数重载测量文本，
+            // 不传 StringFormat*，避免与 PointF 重载发生参数类型不匹配。
+            Gdiplus::RectF measureLayout(0.0f, 0.0f,
+                (std::max)(8.0f, maxW - 8.0f), 10000.0f);
+            graphics.MeasureString(item.text.c_str(), static_cast<INT>(item.text.size()),
+                fittedFont.get(), measureLayout, &measured);
             measuredW = measured.Width;
             measuredH = measured.Height;
             if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 5.5f) break;
-            fontSize = std::max(5.5f, fontSize - 0.5f);
+            fontSize = (std::max)(5.5f, fontSize - 0.5f);
         }
         if (!fittedFont) continue;
 
-        REAL areaW = std::clamp(std::max(originalW + 4.0f, measuredW + 8.0f),
-                                std::min(originalW + 4.0f, maxW), maxW);
-        REAL areaH = std::clamp(std::max(originalH + 4.0f, measuredH + 4.0f),
-                                std::min(originalH + 4.0f, maxH), maxH);
-        REAL boxX = centerX - areaW * 0.5f;
-        REAL boxY = centerY - areaH * 0.5f;
-        boxX = std::clamp(boxX, imageLeft + 1.0f, std::max(imageLeft + 1.0f, imageRight - areaW - 1.0f));
-        boxY = std::clamp(boxY, imageTop + 1.0f, std::max(imageTop + 1.0f, imageBottom - areaH - 1.0f));
+        float areaW = (std::clamp)((std::max)(originalW + 4.0f, measuredW + 8.0f),
+                                   (std::min)(originalW + 4.0f, maxW), maxW);
+        float areaH = (std::clamp)((std::max)(originalH + 4.0f, measuredH + 4.0f),
+                                   (std::min)(originalH + 4.0f, maxH), maxH);
+        float boxX = centerX - areaW * 0.5f;
+        float boxY = centerY - areaH * 0.5f;
+        boxX = (std::clamp)(boxX, imageLeft + 1.0f,
+            (std::max)(imageLeft + 1.0f, imageRight - areaW - 1.0f));
+        boxY = (std::clamp)(boxY, imageTop + 1.0f,
+            (std::max)(imageTop + 1.0f, imageBottom - areaH - 1.0f));
 
         Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
         Gdiplus::Pen edge(Gdiplus::Color(255, 225, 228, 233), 0.8f);
@@ -399,7 +404,8 @@ static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState*
         format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
         format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
         Gdiplus::RectF textRect(boxX + 2.0f, boxY + 1.0f,
-                                std::max(1.0f, areaW - 4.0f), std::max(1.0f, areaH - 2.0f));
+                                (std::max)(1.0f, areaW - 4.0f),
+                                (std::max)(1.0f, areaH - 2.0f));
         graphics.DrawString(item.text.c_str(), -1, fittedFont.get(), textRect, &format, &textBrush);
     }
 }
