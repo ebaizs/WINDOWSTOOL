@@ -22,6 +22,7 @@ constexpr int TR_COPY_TRANSLATED = 7302;
 constexpr int TR_TRANSLATE = 7303;
 constexpr int TR_SETTINGS = 7304;
 constexpr int TR_CLOSE = 7305;
+constexpr int TR_TOGGLE_SOURCE = 7306;
 constexpr UINT WM_TRANSLATION_FINISHED = WM_APP + 0x351;
 
 static bool CopyStringToClipboard(HWND owner, const std::wstring& text) {
@@ -251,7 +252,9 @@ struct TranslateState {
     HWND translateButton = nullptr;
     HWND copyTranslatedButton = nullptr;
     HWND copySourceButton = nullptr;
+    HWND viewModeButton = nullptr;
     HWND settingsButton = nullptr;
+    bool showingOriginal = false;
     HWND closeButton = nullptr;
     HFONT textFont = nullptr;
     bool busy = false;
@@ -325,16 +328,25 @@ static void BuildTranslationOverlays(TranslateState* state) {
     }
 }
 
+static void RefreshTranslateTextView(TranslateState* state) {
+    if (!state || !state->translatedView) return;
+    const std::wstring& visibleText = state->showingOriginal
+        ? state->sourceText : state->translatedText;
+    SetWindowTextW(state->translatedView, visibleText.c_str());
+    if (state->viewModeButton)
+        SetWindowTextW(state->viewModeButton, state->showingOriginal ? L"译文" : L"原文");
+}
+
 static void SetTranslatedText(TranslateState* state, const std::wstring& text) {
     if (!state) return;
     state->translatedText = text;
     BuildTranslationOverlays(state);
-    if (state->translatedView) SetWindowTextW(state->translatedView, state->translatedText.c_str());
+    RefreshTranslateTextView(state);
 }
 
 static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState* state,
                                     const RECT& imageRect, double scale) {
-    if (!state || state->overlays.empty() || scale <= 0.0) return;
+    if (!state || state->showingOriginal || state->overlays.empty() || scale <= 0.0) return;
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
@@ -361,7 +373,8 @@ static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState*
         // 译文通常比原文长，允许覆盖块适度变宽、变高；仍尽量贴近原文字位置。
         const float maxW = (std::min)(availableW, (std::max)(originalW + 18.0f, originalW * 2.35f));
         const float maxH = (std::min)(availableH, (std::max)(originalH + 12.0f, originalH * 3.0f));
-        float fontSize = (std::clamp)(originalH * (multiLine ? 0.50f : 0.68f), 5.5f, 26.0f);
+        // 图片内译文默认比原 OCR 字号略小，避免中文覆盖后显得拥挤。
+        float fontSize = (std::clamp)(originalH * (multiLine ? 0.40f : 0.54f), 5.0f, 21.0f);
         float measuredW = originalW;
         float measuredH = originalH;
         std::unique_ptr<Gdiplus::Font> fittedFont;
@@ -377,8 +390,8 @@ static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState*
                 fittedFont.get(), measureLayout, &measured);
             measuredW = measured.Width;
             measuredH = measured.Height;
-            if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 5.5f) break;
-            fontSize = (std::max)(5.5f, fontSize - 0.5f);
+            if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 5.0f) break;
+            fontSize = (std::max)(5.0f, fontSize - 0.5f);
         }
         if (!fittedFont) continue;
 
@@ -427,11 +440,11 @@ static void LayoutTranslateWindow(HWND hwnd, TranslateState* state) {
                    std::max(80, static_cast<int>(rc.right) - panelLeft - margin * 2), 18, TRUE);
 
     const struct { int id; int width; } buttons[] = {
-        {TR_TRANSLATE, 64}, {TR_COPY_TRANSLATED, 64}, {TR_COPY_SOURCE, 56},
-        {TR_SETTINGS, 56}, {TR_CLOSE, 48}
+        {TR_TRANSLATE, 44}, {TR_COPY_TRANSLATED, 64}, {TR_TOGGLE_SOURCE, 42},
+        {TR_COPY_SOURCE, 64}, {TR_SETTINGS, 44}, {TR_CLOSE, 44}
     };
     const int gap = 3;
-    int total = gap * 4;
+    int total = gap * 5;
     for (const auto& item : buttons) total += item.width;
     int x = panelLeft + std::max(margin, (TRANSLATE_TEXT_PANEL_WIDTH - total) / 2);
     const int buttonY = static_cast<int>(rc.bottom) - 40;
@@ -512,8 +525,11 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
         state->copyTranslatedButton = CreateWindowExW(0, L"BUTTON", L"复制译文",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 64, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_COPY_TRANSLATED)), instance, nullptr);
-        state->copySourceButton = CreateWindowExW(0, L"BUTTON", L"原文",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 56, 28,
+        state->viewModeButton = CreateWindowExW(0, L"BUTTON", L"原文",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 42, 28,
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_TOGGLE_SOURCE)), instance, nullptr);
+        state->copySourceButton = CreateWindowExW(0, L"BUTTON", L"复制原文",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 64, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_COPY_SOURCE)), instance, nullptr);
         state->settingsButton = CreateWindowExW(0, L"BUTTON", L"设置",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 56, 28,
@@ -525,7 +541,7 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
             ? state->textFont
             : reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
         for (HWND control : { state->translatedView, state->status, state->translateButton,
-                              state->copyTranslatedButton, state->copySourceButton,
+                              state->copyTranslatedButton, state->copySourceButton, state->viewModeButton,
                               state->settingsButton, state->closeButton }) {
             if (control) SendMessageW(control, WM_SETFONT,
                 reinterpret_cast<WPARAM>(controlFont), TRUE);
@@ -577,10 +593,15 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
         HGDIOBJ oldFont = SelectObject(dc, titleFont);
         SetTextColor(dc, RGB(38, 45, 58));
         RECT title{ panelLeft + 14, 11, rc.right - 12, 31 };
-        DrawTextW(dc, L"识别文本（简体中文译文）", -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const wchar_t* titleText = state && state->showingOriginal
+            ? L"识别文本（原文）" : L"识别文本（简体中文译文）";
+        DrawTextW(dc, titleText, -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SetTextColor(dc, RGB(135, 144, 158));
         RECT hint{ panelLeft + 14, 30, rc.right - 12, 48 };
-        DrawTextW(dc, L"图片文字已按原位置覆盖显示", -1, &hint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const wchar_t* hintText = state && state->showingOriginal
+            ? L"图片显示原始文字；点击“译文”恢复覆盖结果"
+            : L"图片文字已按原位置覆盖显示；点击“原文”查看原图";
+        DrawTextW(dc, hintText, -1, &hint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, oldFont);
         EndPaint(hwnd, &ps);
         return 0;
@@ -592,12 +613,22 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
         case TR_TRANSLATE: StartTranslation(hwnd, state); return 0;
+        case TR_TOGGLE_SOURCE:
+            if (state) {
+                state->showingOriginal = !state->showingOriginal;
+                RefreshTranslateTextView(state);
+                SetWindowTextW(state->status, state->showingOriginal
+                    ? L"正在显示原文；点击“译文”可恢复翻译结果。"
+                    : L"正在显示简体中文译文；点击“原文”可查看原文。");
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case TR_COPY_SOURCE:
             if (!state || !CopyStringToClipboard(hwnd, state->sourceText))
                 MessageBoxW(hwnd, L"原文复制失败。", L"翻译", MB_ICONWARNING);
             return 0;
         case TR_COPY_TRANSLATED:
-            if (!state || !CopyEditText(state->translatedView))
+            if (!state || !CopyStringToClipboard(hwnd, state->translatedText))
                 MessageBoxW(hwnd, L"译文尚未生成或复制失败。", L"翻译", MB_ICONINFORMATION);
             return 0;
         case TR_SETTINGS: OpenTranslatorSettings(hwnd); return 0;
