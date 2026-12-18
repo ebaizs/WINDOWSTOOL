@@ -86,8 +86,8 @@ enum {
     C_UNDO,C_REDO,C_DELETE,C_CLEAR,C_LONG,C_SAVE,C_CANCEL,C_TEXTINPUT,C_CROP,C_PROPPANEL,C_OCR,C_TRANSLATE,
     C_HIGHLIGHT,C_HL_WIDTH8,C_HL_WIDTH11,C_HL_WIDTH14,C_HL_OP30,C_HL_OP45,C_HL_OP60,
     C_NUM_ALPHA,C_NUM_DIGIT,C_NUM_CIRCLE,C_NUM_SQUARE,C_NUM_NONE,
-    C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,
-    C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE
+    C_TXBG_NONE,C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,
+    C_TEXT_NORMAL,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE
 };
 
 struct Mark {
@@ -101,7 +101,7 @@ struct Mark {
     int opacity=45;          // 荧光笔透明度百分比
     int numberMode=1;        // 0=A-Z，1=1-20
     int numberBorder=0;      // 0=圆圈，1=方框，2=无框
-    int textBackground=0;    // 0白、1蓝、2黄、3红、4灰（半透明）
+    int textBackground=0;    // -1无背景，0白、1蓝、2黄、3红、4灰（半透明）
     bool textBold=false;
     bool textItalic=false;
     bool textBorder=false;
@@ -789,16 +789,18 @@ static void DrawMark(Graphics& g,const Mark& m) {
         if(!m.text.empty()){
             RectF box=MarkTextBounds(m);
             // 文字专属半透明底色：选项与正文颜色相互独立。
-            BYTE bgAlpha=202; BYTE bgR=255,bgG=255,bgB=255;
-            switch(m.textBackground){
-            case 1:bgR=55;bgG=126;bgB=232;break;
-            case 2:bgR=255;bgG=220;bgB=75;break;
-            case 3:bgR=235;bgG=76;bgB=76;break;
-            case 4:bgR=135;bgG=142;bgB=153;break;
-            default:break;
+            if(m.textBackground>=0){
+                BYTE bgAlpha=202; BYTE bgR=255,bgG=255,bgB=255;
+                switch(m.textBackground){
+                case 1:bgR=55;bgG=126;bgB=232;break;
+                case 2:bgR=255;bgG=220;bgB=75;break;
+                case 3:bgR=235;bgG=76;bgB=76;break;
+                case 4:bgR=135;bgG=142;bgB=153;break;
+                default:break;
+                }
+                SolidBrush bg(Color(bgAlpha,bgR,bgG,bgB));
+                g.FillRectangle(&bg,box);
             }
-            SolidBrush bg(Color(bgAlpha,bgR,bgG,bgB));
-            g.FillRectangle(&bg,box);
             StringFormat fmt;fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);fmt.SetTrimming(StringTrimmingNone);
             g.DrawString(m.text.c_str(),(INT)m.text.size(),&f,box,&fmt,&br);
             if(m.textBorder){
@@ -857,14 +859,14 @@ static bool EnsureBackBuffer(EditorState* s,HDC reference,int w,int h){
     return true;
 }
 static void RefreshToolButtons(EditorState* s){
-    const int ids[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC,C_HIGHLIGHT,C_UNDO,C_REDO,
+    const int ids[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_HIGHLIGHT,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC,C_UNDO,C_REDO,
         C_RED,C_YELLOW,C_BLUE,C_GREEN,C_BLACK,C_PURPLE,
         C_WIDTH7,C_WIDTH4,C_WIDTH2,C_SOLID,C_DASH,C_DOT,C_FONT36,C_FONT26,C_FONT18,
         C_MOSAIC8,C_MOSAIC12,C_MOSAIC18,
         C_HL_WIDTH8,C_HL_WIDTH11,C_HL_WIDTH14,C_HL_OP30,C_HL_OP45,C_HL_OP60,
         C_NUM_ALPHA,C_NUM_DIGIT,C_NUM_CIRCLE,C_NUM_SQUARE,C_NUM_NONE,
-        C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,
-        C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
+        C_TXBG_NONE,C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,
+        C_TEXT_NORMAL,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
     for(int id:ids){HWND b=GetDlgItem(s->hwnd,id);if(b)InvalidateRect(b,nullptr,FALSE);}
 }
 static float PointSegmentDistance(PointF p,PointF a,PointF b){
@@ -1278,13 +1280,13 @@ static void LayoutEditor(EditorState*s){
     const int hlOpacityIds[]={C_HL_OP30,C_HL_OP45,C_HL_OP60};
     const int numberModeIds[]={C_NUM_ALPHA,C_NUM_DIGIT};
     const int numberBorderIds[]={C_NUM_CIRCLE,C_NUM_SQUARE,C_NUM_NONE};
-    const int textBgIds[]={C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY};
-    const int textStyleIds[]={C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
+    const int textBgIds[]={C_TXBG_NONE,C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY};
+    const int textStyleIds[]={C_TEXT_NORMAL,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
     auto hideGroup=[&](const int* ids,int n){for(int i=0;i<n;i++){HWND b=GetDlgItem(s->hwnd,ids[i]);if(b)ShowWindow(b,SW_HIDE);}};
 
     const int propY=barTop+70, propH=32, gap=4, groupGap=18;
     const int colorW=6*25+5*gap, widthW=3*34+2*gap, styleW=widthW, fontW=widthW, mosaicW=widthW;
-    const int editW=std::clamp(w-760,150,220), textBgW=5*25+4*3, textStyleW=4*30+3*3;
+    const int editW=std::clamp(w-760,150,220), textBgW=6*25+5*3, textStyleW=5*30+4*3;
     const int numModeW=2*34+gap, numBorderW=3*34+2*gap;
     int groups=(colorOn?1:0)+(widthOn?1:0)+(styleOn?1:0)+(fontOn?1:0)+(textOn?1:0)+(mosaicOn?1:0)+(highlightOn?2:0)+(numberOn?2:0)+(textDecorOn?2:0);
     int contentW=(colorOn?colorW:0)+(widthOn?widthW:0)+(styleOn?styleW:0)+(fontOn?fontW:0)+(textOn?editW:0)+(mosaicOn?mosaicW:0)+(highlightOn?widthW*2:0)+(numberOn?(numModeW+numBorderW):0)+(textDecorOn?(textBgW+textStyleW):0);
@@ -1309,10 +1311,10 @@ static void LayoutEditor(EditorState*s){
     }else{hideGroup(numberModeIds,2);hideGroup(numberBorderIds,3);}
     if(textDecorOn){
         int x=beginGroup(textBgW);
-        for(int i=0;i<5;i++){HWND b=GetDlgItem(s->hwnd,textBgIds[i]);if(b){MoveWindow(b,x+i*(25+3),rowY,25,28,TRUE);ShowWindow(b,SW_SHOWNOACTIVATE);}}
+        for(int i=0;i<6;i++){HWND b=GetDlgItem(s->hwnd,textBgIds[i]);if(b){MoveWindow(b,x+i*(25+3),rowY,25,28,TRUE);ShowWindow(b,SW_SHOWNOACTIVATE);}}
         x=beginGroup(textStyleW);
-        for(int i=0;i<4;i++){HWND b=GetDlgItem(s->hwnd,textStyleIds[i]);if(b){MoveWindow(b,x+i*(30+3),rowY,30,28,TRUE);ShowWindow(b,SW_SHOWNOACTIVATE);}}
-    }else{hideGroup(textBgIds,5);hideGroup(textStyleIds,4);}
+        for(int i=0;i<5;i++){HWND b=GetDlgItem(s->hwnd,textStyleIds[i]);if(b){MoveWindow(b,x+i*(30+3),rowY,30,28,TRUE);ShowWindow(b,SW_SHOWNOACTIVATE);}}
+    }else{hideGroup(textBgIds,6);hideGroup(textStyleIds,5);}
 
     if(s->textEdit){
         if(textOn){
@@ -1325,7 +1327,7 @@ static void LayoutEditor(EditorState*s){
         }else ShowWindow(s->textEdit,SW_HIDE);
     }
 
-    const int toolIds[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC,C_HIGHLIGHT,C_UNDO,C_REDO,C_DELETE,C_CLEAR,C_LONG,C_OCR,C_TRANSLATE};
+    const int toolIds[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_HIGHLIGHT,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC,C_UNDO,C_REDO,C_DELETE,C_CLEAR,C_LONG,C_OCR,C_TRANSLATE};
     const int count=(int)(sizeof(toolIds)/sizeof(toolIds[0]));
     const int saveW=36,cancelW=36,actionGap=5,toolGap=3,groupExtra=12;
     const int saveX=w-12-saveW;
@@ -1394,8 +1396,10 @@ static bool EditorButtonActive(EditorState* s,int id){
     if(id==C_HL_OP30)return s->highlightOpacity==30;if(id==C_HL_OP45)return s->highlightOpacity==45;if(id==C_HL_OP60)return s->highlightOpacity==60;
     if(id==C_NUM_ALPHA)return s->numberMode==0;if(id==C_NUM_DIGIT)return s->numberMode==1;
     if(id==C_NUM_CIRCLE)return s->numberBorder==0;if(id==C_NUM_SQUARE)return s->numberBorder==1;if(id==C_NUM_NONE)return s->numberBorder==2;
+    if(id==C_TXBG_NONE)return s->textBackground<0;
     if(id==C_TXBG_WHITE)return s->textBackground==0;if(id==C_TXBG_BLUE)return s->textBackground==1;
     if(id==C_TXBG_YELLOW)return s->textBackground==2;if(id==C_TXBG_RED)return s->textBackground==3;if(id==C_TXBG_GRAY)return s->textBackground==4;
+    if(id==C_TEXT_NORMAL)return !s->textBold&&!s->textItalic&&!s->textBorder&&!s->textStrike;
     if(id==C_TEXT_BOLD)return s->textBold;if(id==C_TEXT_ITALIC)return s->textItalic;
     if(id==C_TEXT_BORDER)return s->textBorder;if(id==C_TEXT_STRIKE)return s->textStrike;
     return false;
@@ -1432,32 +1436,29 @@ static void DrawToolGlyph(Graphics& g,int id,const RECT& r,COLORREF fg){
     else if(id==C_LENGTH){g.DrawLine(&p,cx-10,cy,cx+10,cy);g.DrawLine(&p,cx-10,cy,cx-5,cy-4);g.DrawLine(&p,cx-10,cy,cx-5,cy+4);g.DrawLine(&p,cx+10,cy,cx+5,cy-4);g.DrawLine(&p,cx+10,cy,cx+5,cy+4);}
     else if(id==C_NUMBER){g.DrawEllipse(&p,RectF(cx-9.0f,cy-9.0f,18.0f,18.0f));Font f(L"Microsoft YaHei UI",11,FontStyleBold,UnitPixel);g.DrawString(L"1",1,&f,PointF(cx-3.5f,cy-7.0f),&sb);}
     else if(id==C_MOSAIC){
-        // 简洁的 3×3 像素块图标，保持与截图工具栏一致的线性、扁平风格。
+        // 留白更明显的像素块图案，避免原 3×3 网格过于密集。
         SolidBrush pixel(Color(255,GetRValue(fg),GetGValue(fg),GetBValue(fg)));
-        const REAL cell=5.0f, ox=cx-7.5f, oy=cy-7.5f;
-        for(int yy=0;yy<3;yy++)for(int xx=0;xx<3;xx++){
-            if(((xx+yy)&1)==0)g.FillRectangle(&pixel,ox+(REAL)xx*cell,oy+(REAL)yy*cell,4.0f,4.0f);
-            else g.DrawRectangle(&p,ox+(REAL)xx*cell,oy+(REAL)yy*cell,4.0f,4.0f);
-        }
+        const REAL tile=5.0f;
+        g.FillRectangle(&pixel,cx-8.0f,cy-7.0f,tile,tile);
+        g.FillRectangle(&pixel,cx+1.0f,cy-7.0f,tile,tile);
+        g.FillRectangle(&pixel,cx-8.0f,cy+2.0f,tile,tile);
+        g.FillRectangle(&pixel,cx+1.0f,cy+2.0f,tile,tile);
     }
     else if(id==C_HIGHLIGHT){Pen hp(Color(150,GetRValue(fg),GetGValue(fg),GetBValue(fg)),7.0f);hp.SetLineCap(LineCapRound,LineCapRound,DashCapRound);g.DrawLine(&hp,cx-9,cy+5,cx+8,cy-5);}
     else if(id==C_UNDO||id==C_REDO){
+        // 重新绘制为更清晰的回转箭头：撤销向左回转，重做向右回转。
         const bool redo=(id==C_REDO);
         GraphicsPath path;
         if(!redo){
-            path.AddBezier(PointF(cx+8,cy-1),PointF(cx+9,cy+6),PointF(cx+5,cy+8),PointF(cx+1,cy+8));
+            path.AddBezier(PointF(cx+7.0f,cy+7.0f),PointF(cx+8.0f,cy-2.0f),PointF(cx+1.0f,cy-8.0f),PointF(cx-6.0f,cy-4.0f));
             g.DrawPath(&p,&path);
-            g.DrawLine(&p,PointF(cx+8,cy-1),PointF(cx+8,cy+4));
-            g.DrawLine(&p,PointF(cx+8,cy-4),PointF(cx-6,cy-4));
-            g.DrawLine(&p,PointF(cx-6,cy-4),PointF(cx-2,cy-7.5f));
-            g.DrawLine(&p,PointF(cx-6,cy-4),PointF(cx-2,cy-0.5f));
+            g.DrawLine(&p,cx-6.0f,cy-4.0f,cx-1.0f,cy-9.0f);
+            g.DrawLine(&p,cx-6.0f,cy-4.0f,cx+1.0f,cy-3.0f);
         }else{
-            path.AddBezier(PointF(cx-8,cy-1),PointF(cx-9,cy+6),PointF(cx-5,cy+8),PointF(cx-1,cy+8));
+            path.AddBezier(PointF(cx-7.0f,cy+7.0f),PointF(cx-8.0f,cy-2.0f),PointF(cx-1.0f,cy-8.0f),PointF(cx+6.0f,cy-4.0f));
             g.DrawPath(&p,&path);
-            g.DrawLine(&p,PointF(cx-8,cy-1),PointF(cx-8,cy+4));
-            g.DrawLine(&p,PointF(cx-8,cy-4),PointF(cx+6,cy-4));
-            g.DrawLine(&p,PointF(cx+6,cy-4),PointF(cx+2,cy-7.5f));
-            g.DrawLine(&p,PointF(cx+6,cy-4),PointF(cx+2,cy-0.5f));
+            g.DrawLine(&p,cx+6.0f,cy-4.0f,cx+1.0f,cy-9.0f);
+            g.DrawLine(&p,cx+6.0f,cy-4.0f,cx-1.0f,cy-3.0f);
         }
     }else if(id==C_DELETE){
         g.DrawLine(&p,cx-6,cy-5,cx+6,cy-5);
@@ -1468,13 +1469,17 @@ static void DrawToolGlyph(Graphics& g,int id,const RECT& r,COLORREF fg){
         g.DrawLine(&p,cx+5,cy-5,cx+4,cy+8);
         g.DrawLine(&p,cx-4,cy+8,cx+4,cy+8);
     }else if(id==C_CLEAR){
-        g.DrawEllipse(&p,cx-8.0f,cy-8.0f,16.0f,16.0f);
-        g.DrawLine(&p,cx-5.5f,cy-5.5f,cx+5.5f,cy+5.5f);
+        Font f(L"Microsoft YaHei UI",15,FontStyleBold,UnitPixel);
+        RectF textBox(cx-11.0f,cy-11.0f,22.0f,22.0f);StringFormat fmt;
+        fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(L"清",1,&f,textBox,&fmt,&sb);
     }else if(id==C_LONG){
-        g.DrawRectangle(&p,cx-7.0f,cy-8.0f,14.0f,16.0f);
-        g.DrawLine(&p,cx,cy-3,cx,cy+4);
-        g.DrawLine(&p,cx-3,cy+1,cx,cy+4);
-        g.DrawLine(&p,cx+3,cy+1,cx,cy+4);
+        // 长截图：竖直上下双向箭头，表达连续向上/向下滚动。
+        g.DrawLine(&p,cx,cy-5.0f,cx,cy+5.0f);
+        g.DrawLine(&p,cx,cy-9.0f,cx-4.0f,cy-5.0f);
+        g.DrawLine(&p,cx,cy-9.0f,cx+4.0f,cy-5.0f);
+        g.DrawLine(&p,cx,cy+9.0f,cx-4.0f,cy+5.0f);
+        g.DrawLine(&p,cx,cy+9.0f,cx+4.0f,cy+5.0f);
     }else if(id==C_OCR){
         g.DrawRectangle(&p,cx-9.0f,cy-8.0f,18.0f,16.0f);
         g.DrawLine(&p,cx-5,cy-3,cx+5,cy-3);
@@ -1568,6 +1573,14 @@ static void DrawEditorButton(EditorState* s,const DRAWITEMSTRUCT* d){
         else if(id==C_NUM_SQUARE)g.DrawRectangle(&glyphPen,cx-9.0f,cy-9.0f,18.0f,18.0f);
         Font f(L"Microsoft YaHei UI",10,FontStyleBold,UnitPixel);
         g.DrawString(L"A",1,&f,PointF(cx-4.0f,cy-7.0f),&glyphBrush);
+    }else if(id==C_TXBG_NONE){
+        // 空心 A + 斜杠表示无背景。
+        Font f(L"Microsoft YaHei UI",14,FontStyleBold,UnitPixel);
+        RectF tr(cx-8.0f,cy-10.0f,16.0f,20.0f);StringFormat fmt;
+        fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(L"A",1,&f,tr,&fmt,&glyphBrush);
+        Pen slash(Color(255,GetRValue(kUiSub),GetGValue(kUiSub),GetBValue(kUiSub)),1.2f);
+        g.DrawLine(&slash,cx-10.0f,cy+9.0f,cx+10.0f,cy-9.0f);
     }else if(id>=C_TXBG_WHITE&&id<=C_TXBG_GRAY){
         const COLORREF colors[]={RGB(255,255,255),RGB(55,126,232),RGB(255,220,75),RGB(235,76,76),RGB(135,142,153)};
         const COLORREF c=colors[id-C_TXBG_WHITE];
@@ -1578,7 +1591,7 @@ static void DrawEditorButton(EditorState* s,const DRAWITEMSTRUCT* d){
         g.FillRectangle(&bg,cx-9.0f,cy-7.0f,18.0f,14.0f);
         Pen border(Color(255,GetRValue(active?kUiAccent:kUiSub),GetGValue(active?kUiAccent:kUiSub),GetBValue(active?kUiAccent:kUiSub)),active?1.8f:0.8f);
         g.DrawRectangle(&border,cx-9.0f,cy-7.0f,18.0f,14.0f);
-    }else if(id==C_TEXT_BOLD||id==C_TEXT_ITALIC||id==C_TEXT_BORDER||id==C_TEXT_STRIKE){
+    }else if(id==C_TEXT_NORMAL||id==C_TEXT_BOLD||id==C_TEXT_ITALIC||id==C_TEXT_BORDER||id==C_TEXT_STRIKE){
         const wchar_t* letter=L"A";INT fs=FontStyleRegular;
         if(id==C_TEXT_BOLD)fs=FontStyleBold;
         else if(id==C_TEXT_ITALIC)fs=FontStyleItalic;
@@ -1607,7 +1620,7 @@ s->numberBorder=GetPrivateProfileIntW(L"Annotation",L"NumberBorder",0,p.c_str())
 if(s->highlightWidth!=8&&s->highlightWidth!=11&&s->highlightWidth!=14)s->highlightWidth=11;
 if(s->highlightOpacity!=30&&s->highlightOpacity!=45&&s->highlightOpacity!=60)s->highlightOpacity=45;
 if(s->numberMode<0||s->numberMode>1)s->numberMode=1;if(s->numberBorder<0||s->numberBorder>2)s->numberBorder=0;
-s->textBackground=GetPrivateProfileIntW(L"Annotation",L"TextBackground",0,p.c_str());if(s->textBackground<0||s->textBackground>4)s->textBackground=0;
+s->textBackground=GetPrivateProfileIntW(L"Annotation",L"TextBackground",0,p.c_str());if(s->textBackground< -1||s->textBackground>4)s->textBackground=0;
 s->textBold=GetPrivateProfileIntW(L"Annotation",L"TextBold",0,p.c_str())!=0;
 s->textItalic=GetPrivateProfileIntW(L"Annotation",L"TextItalic",0,p.c_str())!=0;
 s->textBorder=GetPrivateProfileIntW(L"Annotation",L"TextBorder",0,p.c_str())!=0;
@@ -1632,8 +1645,8 @@ static LRESULT CALLBACK EditorProc(HWND h,UINT m,WPARAM w,LPARAM l){
         g_editorFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Microsoft YaHei UI");
         g_editorFontBold=CreateFontW(-14,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Microsoft YaHei UI");
         g_editorFontSmall=CreateFontW(-11,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Microsoft YaHei UI");
-        const int toolIds[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC,C_HIGHLIGHT};
-        const wchar_t* tips[]={L"选择并移动标记",L"框选图片区域并裁切",L"绘制直线",L"绘制矩形",L"绘制椭圆",L"按正方形比例绘制圆形",L"点击图片放置文字",L"连续自由涂鸦",L"绘制箭头",L"绘制双箭头长度标记",L"依次放置序号（A-Z 或 1-20）",L"拖动框选区域并像素化",L"荧光笔：半透明宽笔触"};
+        const int toolIds[]={C_SELECT,C_CROP,C_PEN,C_RECT,C_ELLIPSE,C_CIRCLE,C_TEXT,C_DOODLE,C_HIGHLIGHT,C_ARROW,C_LENGTH,C_NUMBER,C_MOSAIC};
+        const wchar_t* tips[]={L"选择并移动标记",L"框选图片区域并裁切",L"绘制直线",L"绘制矩形",L"绘制椭圆",L"按正方形比例绘制圆形",L"点击图片放置文字",L"连续自由涂鸦",L"荧光笔：半透明宽笔触",L"绘制箭头",L"绘制双箭头长度标记",L"依次放置序号（A-Z 或 1-20）",L"拖动框选区域并像素化"};
         for(int id:toolIds)AddButton(h,L"",id,8,84,36,40);
         AddButton(h,L"",C_OCR,0,0,36,40);AddButton(h,L"",C_TRANSLATE,0,0,36,40);
         const int colorIds[]={C_RED,C_YELLOW,C_BLUE,C_GREEN,C_BLACK,C_PURPLE};
@@ -1647,10 +1660,10 @@ static LRESULT CALLBACK EditorProc(HWND h,UINT m,WPARAM w,LPARAM l){
         const int hlOps[]={C_HL_OP30,C_HL_OP45,C_HL_OP60};for(int i=0;i<3;i++)AddButton(h,L"",hlOps[i],0,0,34,28);
         const int numModes[]={C_NUM_ALPHA,C_NUM_DIGIT};for(int i=0;i<2;i++)AddButton(h,L"",numModes[i],0,0,34,28);
         const int numBorders[]={C_NUM_CIRCLE,C_NUM_SQUARE,C_NUM_NONE};for(int i=0;i<3;i++)AddButton(h,L"",numBorders[i],0,0,34,28);
-        const int textBgIds[]={C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY};
-        for(int i=0;i<5;i++)AddButton(h,L"",textBgIds[i],0,0,25,28);
-        const int textStyleIds[]={C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
-        for(int i=0;i<4;i++)AddButton(h,L"",textStyleIds[i],0,0,30,28);
+        const int textBgIds[]={C_TXBG_NONE,C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY};
+        for(int i=0;i<6;i++)AddButton(h,L"",textBgIds[i],0,0,25,28);
+        const int textStyleIds[]={C_TEXT_NORMAL,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
+        for(int i=0;i<5;i++)AddButton(h,L"",textStyleIds[i],0,0,30,28);
         s->textEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,0,0,250,30,h,(HMENU)C_TEXTINPUT,GetModuleHandleW(nullptr),nullptr);
         SetWindowPos(s->textEdit,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         SendMessageW(s->textEdit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(10,10));
@@ -1674,9 +1687,9 @@ static LRESULT CALLBACK EditorProc(HWND h,UINT m,WPARAM w,LPARAM l){
             const int extraIds[]={C_HL_WIDTH8,C_HL_WIDTH11,C_HL_WIDTH14,C_HL_OP30,C_HL_OP45,C_HL_OP60,C_NUM_ALPHA,C_NUM_DIGIT,C_NUM_CIRCLE,C_NUM_SQUARE,C_NUM_NONE};
             const wchar_t* extraTips[]={L"荧光笔细笔触（8 px）",L"荧光笔中笔触（11 px）",L"荧光笔粗笔触（14 px）",L"荧光笔不透明度 30%",L"荧光笔不透明度 45%",L"荧光笔不透明度 60%",L"字母序号（A-Z）",L"数字序号（1-20）",L"圆圈字",L"方框字",L"无框字"};
             for(int i=0;i<11;i++){TOOLINFOW ti{sizeof(ti)};ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=h;ti.uId=(UINT_PTR)GetDlgItem(h,extraIds[i]);ti.lpszText=(LPWSTR)extraTips[i];SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&ti);}
-            const int textIds[]={C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
-            const wchar_t* textTips[]={L"白色半透明背景",L"蓝色半透明背景",L"黄色半透明背景",L"红色半透明背景",L"灰色半透明背景",L"文字加粗",L"文字斜体",L"文字加边框",L"文字加横线"};
-            for(int i=0;i<9;i++){TOOLINFOW ti{sizeof(ti)};ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=h;ti.uId=(UINT_PTR)GetDlgItem(h,textIds[i]);ti.lpszText=(LPWSTR)textTips[i];SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&ti);}
+            const int textIds[]={C_TXBG_NONE,C_TXBG_WHITE,C_TXBG_BLUE,C_TXBG_YELLOW,C_TXBG_RED,C_TXBG_GRAY,C_TEXT_NORMAL,C_TEXT_BOLD,C_TEXT_ITALIC,C_TEXT_BORDER,C_TEXT_STRIKE};
+            const wchar_t* textTips[]={L"无背景",L"白色半透明背景",L"蓝色半透明背景",L"黄色半透明背景",L"红色半透明背景",L"灰色半透明背景",L"常规文字样式（清除其它文字效果）",L"文字加粗",L"文字斜体",L"文字加边框",L"文字加横线"};
+            for(int i=0;i<11;i++){TOOLINFOW ti{sizeof(ti)};ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=h;ti.uId=(UINT_PTR)GetDlgItem(h,textIds[i]);ti.lpszText=(LPWSTR)textTips[i];SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&ti);}
         }
         RefreshToolButtons(s);return 0;
     }
@@ -1751,11 +1764,13 @@ static LRESULT CALLBACK EditorProc(HWND h,UINT m,WPARAM w,LPARAM l){
         case C_HL_OP30:s->highlightOpacity=30;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;case C_HL_OP45:s->highlightOpacity=45;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;case C_HL_OP60:s->highlightOpacity=60;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_NUM_ALPHA:s->numberMode=0;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;case C_NUM_DIGIT:s->numberMode=1;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_NUM_CIRCLE:s->numberBorder=0;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;case C_NUM_SQUARE:s->numberBorder=1;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;case C_NUM_NONE:s->numberBorder=2;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
+        case C_TXBG_NONE:s->textBackground=-1;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TXBG_WHITE:s->textBackground=0;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TXBG_BLUE:s->textBackground=1;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TXBG_YELLOW:s->textBackground=2;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TXBG_RED:s->textBackground=3;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TXBG_GRAY:s->textBackground=4;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
+        case C_TEXT_NORMAL:s->textBold=false;s->textItalic=false;s->textBorder=false;s->textStrike=false;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TEXT_BOLD:s->textBold=!s->textBold;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TEXT_ITALIC:s->textItalic=!s->textItalic;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
         case C_TEXT_BORDER:s->textBorder=!s->textBorder;UpdateSelected(s);SaveEditorPrefs(s);RefreshToolButtons(s);break;
