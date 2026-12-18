@@ -1,0 +1,19 @@
+WINDOWS助手 PP-OCRv6 OCR worker - third-party notices
+
+This worker references the following NuGet packages:
+
+- Sdcb.SimdPaddleOCR 2.0.0 - Apache-2.0
+- Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny 1.0.1 - Apache-2.0
+- Sdcb.SimdPaddleOCR.ModelProvider 1.0.0 (transitive dependency) - Apache-2.0
+- Sdcb.SimdPaddleOCR.Models.TextLineOrientation 1.0.0 (transitive dependency) - Apache-2.0
+
+Copyright (c) 2026 Sdcb.PaddleOCR contributors. The PP-OCRv6 Tiny detection and recognition models,
+dictionaries and shared text-line orientation model originate from the PaddleOCR ecosystem.
+Copyright (c) 2016 PaddlePaddle Authors. All Rights Reserved.
+
+Upstream projects:
+- https://github.com/sdcb/SimdPaddleOCR
+- https://github.com/PaddlePaddle/PaddleOCR
+
+The Apache License 2.0 and upstream model attribution are included in the licenses folder.
+WINDOWS助手 is not endorsed by Sdcb or PaddlePaddle.
