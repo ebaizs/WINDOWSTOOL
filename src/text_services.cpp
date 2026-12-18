@@ -12,6 +12,7 @@
 #include <cstring>
 #include <thread>
 #include <cmath>
+#include <limits>
 
 namespace {
 constexpr wchar_t OCR_RESULT_CLASS[] = L"LinuoOcrPositionResult";
@@ -58,10 +59,11 @@ struct OcrResultState {
     HFONT textFont = nullptr;
 };
 
-static RECT OcrImageRect(HWND hwnd, const WindowsOcrResult& result, double& scale) {
+static RECT OcrImageRect(HWND hwnd, const WindowsOcrResult& result, double& scale,
+                          int panelWidth = OCR_TEXT_PANEL_WIDTH) {
     RECT client{};
     GetClientRect(hwnd, &client);
-    const int imageAreaWidth = std::max(160, static_cast<int>(client.right) - OCR_TEXT_PANEL_WIDTH);
+    const int imageAreaWidth = std::max(160, static_cast<int>(client.right) - panelWidth);
     const int margin = 18;
     const int availableW = std::max(80, imageAreaWidth - margin * 2);
     const int availableH = std::max(80, static_cast<int>(client.bottom) - margin * 2);
@@ -228,13 +230,30 @@ static bool CreateOcrTextControl(HWND hwnd, OcrResultState* state) {
     return true;
 }
 
+constexpr int TRANSLATE_TEXT_PANEL_WIDTH = 360;
+
+struct TranslationOverlay {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    std::wstring text;
+};
+
 struct TranslateState {
+    WindowsOcrResult recognition;
+    std::unique_ptr<Gdiplus::Bitmap> image;
     std::wstring sourceText;
     std::wstring translatedText;
-    HWND sourceEdit = nullptr;
-    HWND translatedEdit = nullptr;
+    std::vector<TranslationOverlay> overlays;
+    HWND translatedView = nullptr;
     HWND status = nullptr;
     HWND translateButton = nullptr;
+    HWND copyTranslatedButton = nullptr;
+    HWND copySourceButton = nullptr;
+    HWND settingsButton = nullptr;
+    HWND closeButton = nullptr;
+    HFONT textFont = nullptr;
     bool busy = false;
 };
 
@@ -244,27 +263,176 @@ struct TranslatePayload {
     std::wstring error;
 };
 
+static std::vector<std::wstring> SplitTranslationLines(const std::wstring& source) {
+    std::vector<std::wstring> lines;
+    std::wstring current;
+    for (size_t i = 0; i < source.size(); ++i) {
+        wchar_t ch = source[i];
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' && i + 1 < source.size() && source[i + 1] == L'\n') ++i;
+            if (!current.empty()) lines.push_back(std::move(current));
+            current.clear();
+        } else {
+            current.push_back(ch);
+        }
+    }
+    if (!current.empty()) lines.push_back(std::move(current));
+    if (lines.empty() && !source.empty()) lines.push_back(source);
+    return lines;
+}
+
+static void BuildTranslationOverlays(TranslateState* state) {
+    if (!state) return;
+    state->overlays.clear();
+    if (state->translatedText.empty() || state->recognition.lines.empty()) return;
+
+    const auto translatedLines = SplitTranslationLines(state->translatedText);
+    const auto& sourceLines = state->recognition.lines;
+    if (translatedLines.size() == sourceLines.size()) {
+        state->overlays.reserve(sourceLines.size());
+        for (size_t i = 0; i < sourceLines.size(); ++i) {
+            TranslationOverlay overlay;
+            overlay.x = sourceLines[i].x;
+            overlay.y = sourceLines[i].y;
+            overlay.width = sourceLines[i].width;
+            overlay.height = sourceLines[i].height;
+            overlay.text = translatedLines[i];
+            state->overlays.push_back(std::move(overlay));
+        }
+        return;
+    }
+
+    // 翻译服务偶尔会合并或拆分换行；此时使用所有 OCR 行的并集作为一个覆盖块，
+    // 保证译文完整显示，同时仍然覆盖在原文所在区域附近。
+    float left = (std::numeric_limits<float>::max)();
+    float top = (std::numeric_limits<float>::max)();
+    float right = (std::numeric_limits<float>::lowest)();
+    float bottom = (std::numeric_limits<float>::lowest)();
+    for (const auto& line : sourceLines) {
+        left = (std::min)(left, line.x);
+        top = (std::min)(top, line.y);
+        right = (std::max)(right, line.x + line.width);
+        bottom = (std::max)(bottom, line.y + line.height);
+    }
+    if (right > left && bottom > top) {
+        TranslationOverlay overlay;
+        overlay.x = left;
+        overlay.y = top;
+        overlay.width = right - left;
+        overlay.height = bottom - top;
+        overlay.text = state->translatedText;
+        state->overlays.push_back(std::move(overlay));
+    }
+}
+
+static void SetTranslatedText(TranslateState* state, const std::wstring& text) {
+    if (!state) return;
+    state->translatedText = text;
+    BuildTranslationOverlays(state);
+    if (state->translatedView) SetWindowTextW(state->translatedView, state->translatedText.c_str());
+}
+
+static void DrawTranslationOverlays(Gdiplus::Graphics& graphics, TranslateState* state,
+                                    const RECT& imageRect, double scale) {
+    if (!state || state->overlays.empty() || scale <= 0.0) return;
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+    const REAL imageLeft = static_cast<REAL>(imageRect.left);
+    const REAL imageTop = static_cast<REAL>(imageRect.top);
+    const REAL imageRight = static_cast<REAL>(imageRect.right);
+    const REAL imageBottom = static_cast<REAL>(imageRect.bottom);
+    for (const auto& item : state->overlays) {
+        if (item.text.empty() || item.width <= 0.0f || item.height <= 0.0f) continue;
+        const REAL originalX = imageLeft + static_cast<REAL>(item.x * scale);
+        const REAL originalY = imageTop + static_cast<REAL>(item.y * scale);
+        const REAL originalW = std::max(12.0f, static_cast<REAL>(item.width * scale));
+        const REAL originalH = std::max(10.0f, static_cast<REAL>(item.height * scale));
+        if (originalX >= imageRight || originalY >= imageBottom) continue;
+
+        const bool multiLine = item.text.find_first_of(L"\r\n") != std::wstring::npos;
+        const REAL centerX = originalX + originalW * 0.5f;
+        const REAL centerY = originalY + originalH * 0.5f;
+        // 以原文字框中心为锚点适度扩展；靠近图片边缘时允许覆盖块向图片内部偏移。
+        const REAL availableW = std::max(originalW, imageRight - imageLeft - 4.0f);
+        const REAL availableH = std::max(originalH, imageBottom - imageTop - 4.0f);
+        // 译文通常比原文长，允许覆盖块适度变宽、变高；仍尽量贴近原文字位置。
+        const REAL maxW = std::min(availableW, std::max(originalW + 18.0f, originalW * 2.35f));
+        const REAL maxH = std::min(availableH, std::max(originalH + 12.0f, originalH * 3.0f));
+        REAL fontSize = std::clamp(originalH * (multiLine ? 0.50f : 0.68f), 5.5f, 26.0f);
+        REAL measuredW = originalW;
+        REAL measuredH = originalH;
+        std::unique_ptr<Gdiplus::Font> fittedFont;
+        for (int attempt = 0; attempt < 42; ++attempt) {
+            fittedFont = std::make_unique<Gdiplus::Font>(L"Microsoft YaHei UI", fontSize,
+                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::RectF measured{};
+            Gdiplus::StringFormat measureFormat;
+            // 不强制单行：长译文可以自动换行，优先完整显示而不是过早缩小或省略。
+            graphics.MeasureString(item.text.c_str(), -1, fittedFont.get(),
+                Gdiplus::RectF(0.0f, 0.0f, std::max(8.0f, maxW - 8.0f), 10000.0f),
+                &measureFormat, &measured);
+            measuredW = measured.Width;
+            measuredH = measured.Height;
+            if ((measuredW <= maxW - 8.0f && measuredH <= maxH - 4.0f) || fontSize <= 5.5f) break;
+            fontSize = std::max(5.5f, fontSize - 0.5f);
+        }
+        if (!fittedFont) continue;
+
+        REAL areaW = std::clamp(std::max(originalW + 4.0f, measuredW + 8.0f),
+                                std::min(originalW + 4.0f, maxW), maxW);
+        REAL areaH = std::clamp(std::max(originalH + 4.0f, measuredH + 4.0f),
+                                std::min(originalH + 4.0f, maxH), maxH);
+        REAL boxX = centerX - areaW * 0.5f;
+        REAL boxY = centerY - areaH * 0.5f;
+        boxX = std::clamp(boxX, imageLeft + 1.0f, std::max(imageLeft + 1.0f, imageRight - areaW - 1.0f));
+        boxY = std::clamp(boxY, imageTop + 1.0f, std::max(imageTop + 1.0f, imageBottom - areaH - 1.0f));
+
+        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+        Gdiplus::Pen edge(Gdiplus::Color(255, 225, 228, 233), 0.8f);
+        graphics.FillRectangle(&white, boxX, boxY, areaW, areaH);
+        graphics.DrawRectangle(&edge, boxX, boxY, areaW, areaH);
+
+        Gdiplus::SolidBrush textBrush(Gdiplus::Color(255, 20, 23, 28));
+        Gdiplus::StringFormat format;
+        format.SetAlignment(Gdiplus::StringAlignmentCenter);
+        format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+        Gdiplus::RectF textRect(boxX + 2.0f, boxY + 1.0f,
+                                std::max(1.0f, areaW - 4.0f), std::max(1.0f, areaH - 2.0f));
+        graphics.DrawString(item.text.c_str(), -1, fittedFont.get(), textRect, &format, &textBrush);
+    }
+}
+
 static void LayoutTranslateWindow(HWND hwnd, TranslateState* state) {
     if (!state) return;
     RECT rc{}; GetClientRect(hwnd, &rc);
-    const int margin = 18, top = 62, footer = 102, gap = 14;
-    const int colW = std::max(120, (static_cast<int>(rc.right) - margin * 2 - gap) / 2);
-    const int editH = std::max(120, static_cast<int>(rc.bottom) - top - footer);
-    if (state->sourceEdit) MoveWindow(state->sourceEdit, margin, top, colW, editH, TRUE);
-    if (state->translatedEdit) MoveWindow(state->translatedEdit, margin + colW + gap, top, colW, editH, TRUE);
-    if (state->status) MoveWindow(state->status, margin, static_cast<int>(rc.bottom) - 78,
-                                  std::max(100, static_cast<int>(rc.right) - margin * 2), 34, TRUE);
-    const int buttonY = static_cast<int>(rc.bottom) - 40;
+    const int panelLeft = std::max(0, static_cast<int>(rc.right) - TRANSLATE_TEXT_PANEL_WIDTH);
+    const int margin = 12;
+    const int top = 54;
+    const int footer = 76;
+    if (state->translatedView) {
+        const int viewW = std::max(80, static_cast<int>(rc.right) - panelLeft - margin * 2);
+        const int viewH = std::max(60, static_cast<int>(rc.bottom) - top - footer);
+        MoveWindow(state->translatedView, panelLeft + margin, top, viewW, viewH, TRUE);
+    }
+    if (state->status)
+        MoveWindow(state->status, panelLeft + margin, static_cast<int>(rc.bottom) - 66,
+                   std::max(80, static_cast<int>(rc.right) - panelLeft - margin * 2), 18, TRUE);
+
     const struct { int id; int width; } buttons[] = {
-        {TR_TRANSLATE, 94}, {TR_COPY_SOURCE, 94}, {TR_COPY_TRANSLATED, 94}, {TR_SETTINGS, 94}, {TR_CLOSE, 76}
+        {TR_TRANSLATE, 64}, {TR_COPY_TRANSLATED, 64}, {TR_COPY_SOURCE, 56},
+        {TR_SETTINGS, 56}, {TR_CLOSE, 48}
     };
-    int totalWidth = 0;
-    for (const auto& item : buttons) totalWidth += item.width;
-    int x = std::max(margin, static_cast<int>(rc.right) - margin - totalWidth);
+    const int gap = 3;
+    int total = gap * 4;
+    for (const auto& item : buttons) total += item.width;
+    int x = panelLeft + std::max(margin, (TRANSLATE_TEXT_PANEL_WIDTH - total) / 2);
+    const int buttonY = static_cast<int>(rc.bottom) - 40;
     for (const auto& item : buttons) {
         HWND button = GetDlgItem(hwnd, item.id);
-        if (button) MoveWindow(button, x, buttonY, item.width - 8, 28, TRUE);
-        x += item.width;
+        if (button) MoveWindow(button, x, buttonY, item.width, 28, TRUE);
+        x += item.width + gap;
     }
 }
 
@@ -275,28 +443,28 @@ static void StartTranslation(HWND hwnd, TranslateState* state) {
         Store store;
         std::wstring cached;
         if (store.FindTranslationHistory(state->sourceText, L"zh-Hans", cached)) {
-            state->translatedText = cached;
-            SetWindowTextW(state->translatedEdit, cached.c_str());
-            SetWindowTextW(state->status, L"尚未配置联网翻译，已使用本地 SQLite 历史缓存。可通过“翻译设置”配置百度翻译。");
+            SetTranslatedText(state, cached);
+            SetWindowTextW(state->status, L"已使用本地历史译文。");
+            InvalidateRect(hwnd, nullptr, FALSE);
             return;
         }
-        SetWindowTextW(state->status, L"首次使用请先配置百度翻译 APP ID 和密钥。保存后将自动开始翻译。");
+        SetWindowTextW(state->status, L"首次使用请先配置百度翻译。");
         OpenTranslatorSettings(hwnd);
         return;
     }
 
     state->busy = true;
-    EnableWindow(state->translateButton, FALSE);
-    SetWindowTextW(state->status, L"正在连接百度翻译，请稍候……");
-    SetWindowTextW(state->translatedEdit, L"");
-
+    if (state->translateButton) EnableWindow(state->translateButton, FALSE);
+    SetWindowTextW(state->status, L"正在识别并翻译，完成后会覆盖显示在原图文字位置……");
+    SetTranslatedText(state, L"");
+    InvalidateRect(hwnd, nullptr, FALSE);
     const std::wstring source = state->sourceText;
     std::thread([hwnd, config = std::move(config), source]() mutable {
         auto* payload = new (std::nothrow) TranslatePayload();
         if (!payload) return;
         try {
             payload->success = TranslateBaiduText(config, source, L"zh-Hans",
-                                                        payload->translated, payload->error);
+                                                  payload->translated, payload->error);
         } catch (...) {
             payload->success = false;
             payload->error = L"翻译过程发生未处理错误，请重试。";
@@ -318,54 +486,112 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
         return TRUE;
     }
+    case WM_ERASEBKGND:
+        return 1;
     case WM_CREATE: {
         state = reinterpret_cast<TranslateState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         const HINSTANCE instance = GetModuleHandleW(nullptr);
-        HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-        CreateWindowExW(0, L"STATIC", L"识别原文", WS_CHILD | WS_VISIBLE,
-            18, 36, 300, 22, hwnd, nullptr, instance, nullptr);
-        CreateWindowExW(0, L"STATIC", L"简体中文译文", WS_CHILD | WS_VISIBLE,
-            494, 36, 300, 22, hwnd, nullptr, instance, nullptr);
-        state->sourceEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", state->sourceText.c_str(),
-            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL | ES_NOHIDESEL,
-            18, 62, 450, 480, hwnd, nullptr, instance, nullptr);
-        state->translatedEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL | ES_NOHIDESEL,
-            482, 62, 450, 480, hwnd, nullptr, instance, nullptr);
+        state->textFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+        state->translatedView = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
+            ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
+            0, 0, 100, 100, hwnd, nullptr, instance, nullptr);
         state->status = CreateWindowExW(0, L"STATIC", L"正在准备翻译……",
-            WS_CHILD | WS_VISIBLE | SS_LEFT, 18, 552, 900, 22, hwnd, nullptr, instance, nullptr);
-        state->translateButton = CreateWindowExW(0, L"BUTTON", L"重新翻译",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 500, 584, 94, 28,
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 20, hwnd, nullptr, instance, nullptr);
+        state->translateButton = CreateWindowExW(0, L"BUTTON", L"重译",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 64, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_TRANSLATE)), instance, nullptr);
-        HWND copySource = CreateWindowExW(0, L"BUTTON", L"复制原文",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 600, 584, 94, 28,
-            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_COPY_SOURCE)), instance, nullptr);
-        HWND copyTranslated = CreateWindowExW(0, L"BUTTON", L"复制译文",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 700, 584, 94, 28,
+        state->copyTranslatedButton = CreateWindowExW(0, L"BUTTON", L"复制译文",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 64, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_COPY_TRANSLATED)), instance, nullptr);
-        HWND settings = CreateWindowExW(0, L"BUTTON", L"翻译设置",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 800, 584, 94, 28,
+        state->copySourceButton = CreateWindowExW(0, L"BUTTON", L"原文",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 56, 28,
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_COPY_SOURCE)), instance, nullptr);
+        state->settingsButton = CreateWindowExW(0, L"BUTTON", L"设置",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 56, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_SETTINGS)), instance, nullptr);
-        HWND close = CreateWindowExW(0, L"BUTTON", L"关闭",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 900, 584, 76, 28,
+        state->closeButton = CreateWindowExW(0, L"BUTTON", L"关闭",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 48, 28,
             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(TR_CLOSE)), instance, nullptr);
-        for (HWND control : { state->sourceEdit, state->translatedEdit, state->status,
-                              state->translateButton, copySource, copyTranslated, settings, close })
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HFONT controlFont = state->textFont
+            ? state->textFont
+            : reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (HWND control : { state->translatedView, state->status, state->translateButton,
+                              state->copyTranslatedButton, state->copySourceButton,
+                              state->settingsButton, state->closeButton }) {
+            if (control) SendMessageW(control, WM_SETFONT,
+                reinterpret_cast<WPARAM>(controlFont), TRUE);
+        }
+        SendMessageW(state->translatedView, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(8, 8));
+        LayoutTranslateWindow(hwnd, state);
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{}; GetClientRect(hwnd, &rc);
+        const int panelLeft = std::max(0, static_cast<int>(rc.right) - TRANSLATE_TEXT_PANEL_WIDTH);
+        HBRUSH imageBackground = CreateSolidBrush(RGB(238, 241, 246));
+        RECT imageArea{ 0, 0, panelLeft, rc.bottom };
+        FillRect(dc, &imageArea, imageBackground);
+        DeleteObject(imageBackground);
+        HBRUSH panelBackground = CreateSolidBrush(RGB(255, 255, 255));
+        RECT panel{ panelLeft, 0, rc.right, rc.bottom };
+        FillRect(dc, &panel, panelBackground);
+        DeleteObject(panelBackground);
+
+        if (state && state->image && state->image->GetLastStatus() == Gdiplus::Ok) {
+            double scale = 1.0;
+            const RECT imageRect = OcrImageRect(hwnd, state->recognition, scale, TRANSLATE_TEXT_PANEL_WIDTH);
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            graphics.DrawImage(state->image.get(),
+                Gdiplus::Rect(imageRect.left, imageRect.top,
+                    imageRect.right - imageRect.left, imageRect.bottom - imageRect.top),
+                0, 0, static_cast<INT>(state->recognition.imageWidth),
+                static_cast<INT>(state->recognition.imageHeight), Gdiplus::UnitPixel);
+            DrawTranslationOverlays(graphics, state, imageRect, scale);
+            Gdiplus::Pen imageBorder(Gdiplus::Color(255, 190, 197, 207), 1.0f);
+            graphics.DrawRectangle(&imageBorder,
+                static_cast<INT>(imageRect.left), static_cast<INT>(imageRect.top),
+                static_cast<INT>(imageRect.right - imageRect.left - 1),
+                static_cast<INT>(imageRect.bottom - imageRect.top - 1));
+        }
+
+        HPEN separator = CreatePen(PS_SOLID, 1, RGB(225, 229, 235));
+        HGDIOBJ oldPen = SelectObject(dc, separator);
+        MoveToEx(dc, panelLeft, 0, nullptr); LineTo(dc, panelLeft, rc.bottom);
+        SelectObject(dc, oldPen); DeleteObject(separator);
+        SetBkMode(dc, TRANSPARENT);
+        HFONT titleFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        HGDIOBJ oldFont = SelectObject(dc, titleFont);
+        SetTextColor(dc, RGB(38, 45, 58));
+        RECT title{ panelLeft + 14, 11, rc.right - 12, 31 };
+        DrawTextW(dc, L"识别文本（简体中文译文）", -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SetTextColor(dc, RGB(135, 144, 158));
+        RECT hint{ panelLeft + 14, 30, rc.right - 12, 48 };
+        DrawTextW(dc, L"图片文字已按原位置覆盖显示", -1, &hint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, oldFont);
+        EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_SIZE:
         LayoutTranslateWindow(hwnd, state);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
         case TR_TRANSLATE: StartTranslation(hwnd, state); return 0;
         case TR_COPY_SOURCE:
-            if (!CopyEditText(state ? state->sourceEdit : nullptr))
+            if (!state || !CopyStringToClipboard(hwnd, state->sourceText))
                 MessageBoxW(hwnd, L"原文复制失败。", L"翻译", MB_ICONWARNING);
             return 0;
         case TR_COPY_TRANSLATED:
-            if (!CopyEditText(state ? state->translatedEdit : nullptr))
+            if (!state || !CopyEditText(state->translatedView))
                 MessageBoxW(hwnd, L"译文尚未生成或复制失败。", L"翻译", MB_ICONINFORMATION);
             return 0;
         case TR_SETTINGS: OpenTranslatorSettings(hwnd); return 0;
@@ -385,26 +611,24 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
         std::unique_ptr<TranslatePayload> payload(reinterpret_cast<TranslatePayload*>(lParam));
         if (!state || !payload) return 0;
         state->busy = false;
-        EnableWindow(state->translateButton, TRUE);
+        if (state->translateButton) EnableWindow(state->translateButton, TRUE);
         if (payload->success) {
-            state->translatedText = payload->translated;
-            SetWindowTextW(state->translatedEdit, state->translatedText.c_str());
-            SetWindowTextW(state->status, L"翻译完成。目标语言：中文（简体）。");
+            SetTranslatedText(state, payload->translated);
+            SetWindowTextW(state->status, L"翻译完成：译文已覆盖到原图文字位置。");
             Store store;
             store.AddTranslationHistory(state->sourceText, state->translatedText, L"zh-Hans");
         } else {
             Store store;
             std::wstring cached;
             if (store.FindTranslationHistory(state->sourceText, L"zh-Hans", cached)) {
-                state->translatedText = cached;
-                SetWindowTextW(state->translatedEdit, cached.c_str());
-                std::wstring status = L"联网翻译失败，已使用本地 SQLite 历史缓存。原因：" + payload->error;
-                SetWindowTextW(state->status, status.c_str());
+                SetTranslatedText(state, cached);
+                SetWindowTextW(state->status, L"联网翻译失败，已使用本地历史译文。");
             } else {
                 std::wstring status = L"翻译失败：" + payload->error;
                 SetWindowTextW(state->status, status.c_str());
             }
         }
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_CLOSE:
@@ -415,7 +639,10 @@ static LRESULT CALLBACK TranslateResultWndProc(HWND hwnd, UINT message, WPARAM w
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
-        delete state;
+        if (state) {
+            if (state->textFont) DeleteObject(state->textFont);
+            delete state;
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return 0;
     }
@@ -519,29 +746,67 @@ void OpenTranslateTool(HWND owner, const std::vector<BYTE>& png) {
         return;
     }
     if (!EnsureWindowClass(TRANSLATE_RESULT_CLASS, TranslateResultWndProc)) {
-        MessageBoxW(owner, recognized.text.c_str(), L"文字翻译", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(owner, L"无法创建图片翻译结果窗口。", L"文字翻译", MB_OK | MB_ICONWARNING);
         return;
     }
 
     auto* state = new (std::nothrow) TranslateState();
     if (!state) return;
-    state->sourceText = std::move(recognized.text);
+    state->sourceText = recognized.text;
+    state->recognition = std::move(recognized);
+    state->image = BitmapFromPng(png);
+    if (!state->image || state->image->GetLastStatus() != Gdiplus::Ok) {
+        delete state;
+        MessageBoxW(owner, L"识别已完成，但无法加载原图进行翻译位置显示。", L"文字翻译", MB_OK | MB_ICONWARNING);
+        return;
+    }
 
-    RECT ownerRect{};
-    if (owner && IsWindow(owner)) GetWindowRect(owner, &ownerRect);
-    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &ownerRect, 0);
-    RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    constexpr int width = 980, height = 660;
-    int x = ownerRect.left + (ownerRect.right - ownerRect.left - width) / 2;
-    int y = ownerRect.top + (ownerRect.bottom - ownerRect.top - height) / 2;
-    x = std::clamp(x, static_cast<int>(work.left), static_cast<int>(work.right) - width);
-    y = std::clamp(y, static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
+    RECT work{};
+    HMONITOR monitor = owner && IsWindow(owner)
+        ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monitorInfo{ sizeof(monitorInfo) };
+    if (monitor && GetMonitorInfoW(monitor, &monitorInfo)) work = monitorInfo.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
 
-    HWND dialog = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME,
+    const int workWidth = std::max(640, static_cast<int>(work.right - work.left));
+    const int workHeight = std::max(420, static_cast<int>(work.bottom - work.top));
+    const int maxClientWidth = std::max(520, std::min(1440, workWidth - 40));
+    const int maxClientHeight = std::max(320, std::min(900, workHeight - 110));
+    const double sourceWidth = std::max<uint32_t>(1, state->recognition.imageWidth);
+    const double sourceHeight = std::max<uint32_t>(1, state->recognition.imageHeight);
+    const int maxImageWidth = std::max(160, maxClientWidth - TRANSLATE_TEXT_PANEL_WIDTH - 36);
+    const int maxImageHeight = std::max(140, maxClientHeight - 36);
+    const double displayScale = std::min(
+        static_cast<double>(maxImageWidth) / sourceWidth,
+        static_cast<double>(maxImageHeight) / sourceHeight);
+    const int displayWidth = std::max(1, static_cast<int>(std::lround(sourceWidth * displayScale)));
+    const int displayHeight = std::max(1, static_cast<int>(std::lround(sourceHeight * displayScale)));
+    const int clientWidth = displayWidth + 36 + TRANSLATE_TEXT_PANEL_WIDTH;
+    const int clientHeight = displayHeight + 36;
+
+    const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    const DWORD exStyle = WS_EX_APPWINDOW;
+    RECT outer{ 0, 0, clientWidth, clientHeight };
+    AdjustWindowRectEx(&outer, style, FALSE, exStyle);
+    const int windowWidth = outer.right - outer.left;
+    const int windowHeight = outer.bottom - outer.top;
+    int x = work.left + (static_cast<int>(work.right - work.left) - windowWidth) / 2;
+    int y = work.top + (static_cast<int>(work.bottom - work.top) - windowHeight) / 2;
+    x = std::clamp(x, static_cast<int>(work.left),
+        std::max(static_cast<int>(work.left), static_cast<int>(work.right) - windowWidth));
+    y = std::clamp(y, static_cast<int>(work.top),
+        std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - windowHeight));
+
+    HWND dialog = CreateWindowExW(exStyle,
         TRANSLATE_RESULT_CLASS, L"图片文字翻译",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, width, height, owner, nullptr, GetModuleHandleW(nullptr), state);
-    if (!dialog) { delete state; return; }
+        style,
+        x, y, windowWidth, windowHeight, owner, nullptr, GetModuleHandleW(nullptr), state);
+    if (!dialog) {
+        delete state;
+        MessageBoxW(owner, L"无法打开图片翻译结果窗口。", L"文字翻译", MB_OK | MB_ICONWARNING);
+        return;
+    }
     ShowWindow(dialog, SW_SHOW);
     UpdateWindow(dialog);
     SetForegroundWindow(dialog);
