@@ -1,0 +1,61 @@
+name: Build WINDOWS助手 MSIX (MSVC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "**/*.cpp"
+      - "**/*.h"
+      - "**/*.c"
+      - "**/*.bat"
+      - "**/*.ps1"
+      - "packaging/msix/**"
+      - ".github/workflows/main.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-msix:
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up Visual Studio 2022 x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build main application and OCR bridge with MSVC
+        shell: cmd
+        timeout-minutes: 10
+        run: |
+          echo [INFO] MSVC environment:
+          where cl.exe
+          cl.exe
+          call build_manual.bat /nopause
+          if errorlevel 1 exit /b 1
+          call bridge\msvc\Build-OCRBridge.bat
+          if errorlevel 1 exit /b 1
+          echo [OK] Main application and OCR bridge build completed.
+
+      - name: Package and sign MSIX (do not install on runner)
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./packaging/msix/Build-MSIX.ps1 -SkipInstall
+
+      - name: Upload install package
+        uses: actions/upload-artifact@v4
+        with:
+          name: WINDOWS助手-V2.1.5-MSIX
+          path: |
+            app.exe
+            build/ocr/LinuoOcrBridge.dll
+            dist/WINDOWS助手_V2.1.5_MSIX.msix
+            dist/WINDOWS助手_MSIX_开发证书.cer
+          if-no-files-found: error
+          retention-days: 30
